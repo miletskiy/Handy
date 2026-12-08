@@ -86,6 +86,10 @@ libc = "0.2"
 transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "serde",
 ] }
+# tinyasr (pure Rust, CPU): .tzf models run in the transcribe worker.
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "f23187c8fe49c6a6bb6ddf4ff887a8dfa25d9784", default-features = false, features = [
+  "std",
+] }
 handy-keys = "0.3.5"
 ferrous-opencc = "0.2.3"
 clap = { version = "4", features = ["derive"] }

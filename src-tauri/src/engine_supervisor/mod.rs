@@ -25,6 +25,7 @@
 
 mod protocol;
 mod supervisor;
+pub(crate) mod tiny;
 mod worker;
 
 pub use protocol::{DeviceInfo, DeviceSelector, LoadedInfo};
