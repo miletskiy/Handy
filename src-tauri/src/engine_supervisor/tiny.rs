@@ -12,6 +12,13 @@ pub const VAD_FILE_NAME: &str = "silero_vad.onnx";
 /// Most threads tinyasr gets: its gains flatten past a few cores.
 const MAX_THREADS: usize = 4;
 
+/// Text of a full pass, and the language it was recognized in (None when
+/// nothing was said).
+pub struct TinyText {
+    pub text: String,
+    pub language: Option<String>,
+}
+
 /// A loaded tinyasr recognizer (model + VAD).
 pub struct TinyEngine {
     models: tinyasr::Models,
@@ -65,13 +72,19 @@ impl TinyEngine {
             .collect()
     }
 
-    /// Full-context pass over the whole recording (16 kHz mono).
-    pub fn transcribe(&self, pcm: &[f32], language: Option<&str>) -> String {
+    /// Full-context pass over the whole recording (16 kHz mono). With no
+    /// usable `language`, tinyasr decodes each piece in every model language
+    /// and keeps the surest (about 3x the work for en-ru-uk): keep the
+    /// language set in Handy.
+    pub fn transcribe(&self, pcm: &[f32], language: Option<&str>) -> TinyText {
         let model_langs = self.langs();
         let langs = langs_for(&model_langs, language);
-        let pieces =
-            tinyasr::Transcription::new(&self.models, pcm, &langs, tinyasr::DEFAULT_BEAM).collect();
-        join_pieces(pieces)
+        let mut run = tinyasr::Transcription::new(&self.models, pcm, &langs, tinyasr::DEFAULT_BEAM);
+        let pieces: Vec<_> = run.by_ref().collect();
+        let text = join_pieces(pieces);
+        // The language of the last piece; meaningless when nothing was said.
+        let language = (!text.is_empty()).then(|| run.lang().to_string());
+        TinyText { text, language }
     }
 }
 
@@ -114,6 +127,18 @@ pub fn tiny_transcript(text: String, language: Option<String>) -> Transcript {
         timestamp_kind: TimestampKind::None,
         ..Default::default()
     }
+}
+
+/// Language codes in a model file name (`en-ru-uk`, `uz_cyrillic`),
+/// lower-cased; parts that aren't codes (`tinyasr`, `v9`) are dropped.
+pub fn langs_from_file_stem(stem: &str) -> Vec<String> {
+    stem.split('-')
+        .map(str::to_ascii_lowercase)
+        .filter(|part| {
+            let code = part.split('_').next().unwrap_or("");
+            (2..=3).contains(&code.len()) && code.chars().all(|c| c.is_ascii_lowercase())
+        })
+        .collect()
 }
 
 /// `[language]` when the model has it (case ignored), else `[]`, which lets
@@ -166,6 +191,15 @@ mod tests {
             vad_path_for(Path::new("/m/en-ru-uk.tzf")),
             PathBuf::from("/m/silero_vad.onnx")
         );
+    }
+
+    #[test]
+    fn langs_from_file_stem_keeps_only_language_codes() {
+        assert_eq!(langs_from_file_stem("en-ru-uk"), vec!["en", "ru", "uk"]);
+        assert_eq!(langs_from_file_stem("EN-RU-UK"), vec!["en", "ru", "uk"]);
+        assert_eq!(langs_from_file_stem("uz_cyrillic"), vec!["uz_cyrillic"]);
+        assert!(langs_from_file_stem("tinyasr-v9").is_empty());
+        assert!(langs_from_file_stem("model").is_empty());
     }
 
     #[test]
@@ -259,7 +293,7 @@ mod tests {
     fn transcribe_silence_is_empty() {
         let engine = TinyEngine::load(&model_path()).expect("load");
         let silence = vec![0.0f32; 3 * tinyasr::SAMPLE_RATE as usize];
-        assert_eq!(engine.transcribe(&silence, Some("uk")), "");
+        assert_eq!(engine.transcribe(&silence, Some("uk")).text, "");
     }
 
     #[test]
@@ -267,10 +301,93 @@ mod tests {
     fn transcribe_wav_is_nonempty() {
         let engine = TinyEngine::load(&model_path()).expect("load");
         let wav = PathBuf::from(std::env::var("TINYASR_WAV").expect("set TINYASR_WAV"));
-        let text = engine.transcribe(&read_wav(&wav), Some("uk"));
+        let text = engine.transcribe(&read_wav(&wav), Some("uk")).text;
         eprintln!("tinyasr: {text}");
         assert!(!text.is_empty());
         assert!(text.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)));
+    }
+
+    #[test]
+    #[ignore = "needs TINYASR_MODEL and TINYASR_WAV"]
+    fn auto_language_reports_the_detected_one() {
+        let engine = TinyEngine::load(&model_path()).expect("load");
+        let wav = PathBuf::from(std::env::var("TINYASR_WAV").expect("set TINYASR_WAV"));
+        let out = engine.transcribe(&read_wav(&wav), None);
+        assert!(!out.text.is_empty());
+        assert_eq!(out.language.as_deref(), Some("uk"));
+    }
+
+    #[test]
+    #[ignore = "needs TINYASR_MODEL"]
+    fn silence_reports_no_language() {
+        let engine = TinyEngine::load(&model_path()).expect("load");
+        let silence = vec![0.0f32; 3 * tinyasr::SAMPLE_RATE as usize];
+        assert_eq!(engine.transcribe(&silence, None).language, None);
+    }
+
+    #[test]
+    #[ignore = "needs TINYASR_MODEL"]
+    fn load_corrupt_models_errors_without_panicking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = std::fs::read(model_path()).expect("read model");
+        std::fs::copy(vad_path_for(&model_path()), dir.path().join(VAD_FILE_NAME)).unwrap();
+        let n = model.len();
+        let variants: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "garbage",
+                (0..4096u32)
+                    .map(|i| (i.wrapping_mul(2654435761u32) >> 24) as u8)
+                    .collect(),
+            ),
+            ("header_only", model[..64.min(n)].to_vec()),
+            ("ff_middle", {
+                let mut m = model.clone();
+                for b in &mut m[n / 4..n / 4 + (1 << 20)] {
+                    *b = 0xFF;
+                }
+                m
+            }),
+            ("ff_start", {
+                let mut m = model.clone();
+                for b in &mut m[16..4096] {
+                    *b = 0xFF;
+                }
+                m
+            }),
+            ("zero_tail", {
+                let mut m = model.clone();
+                for b in &mut m[n / 2..] {
+                    *b = 0;
+                }
+                m
+            }),
+        ];
+        for (name, bytes) in variants {
+            let p = dir.path().join("x.tzf");
+            std::fs::write(&p, &bytes).unwrap();
+            // A panic here would crash the worker, which the supervisor
+            // blames on the GPU; a clean Err only fails this load.
+            let r = std::panic::catch_unwind(|| TinyEngine::load(&p).map(|_| ()));
+            let err = r
+                .unwrap_or_else(|_| panic!("{name}: load panicked"))
+                .err()
+                .unwrap_or_else(|| panic!("{name}: corrupt model loaded"));
+            assert!(err.contains("x.tzf"), "{name}: {err}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs TINYASR_MODEL"]
+    fn load_truncated_model_errors_without_panicking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = std::fs::read(model_path()).expect("read model");
+        let copy = dir.path().join("en-ru-uk.tzf");
+        std::fs::write(&copy, &model[..model.len() / 3]).expect("write truncated");
+        std::fs::copy(vad_path_for(&model_path()), vad_path_for(&copy)).expect("copy vad");
+        let err = TinyEngine::load(&copy)
+            .err()
+            .expect("truncated model must fail");
+        assert!(err.contains("en-ru-uk.tzf"), "{err}");
     }
 
     #[test]

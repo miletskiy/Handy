@@ -10,7 +10,8 @@ default-run = "handy"
 [profile.dev]
 incremental = true # Compile your binary in smaller steps.
 
-# tinyasr's kernels are ~40x slower unoptimized; dev builds would be unusable.
+# tinyasr's kernels are ~60x slower unoptimized; dev builds would be unusable.
+# Dev profile only: release builds are optimized anyway.
 [profile.dev.package.tinyasr]
 opt-level = 3
 

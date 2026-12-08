@@ -1712,7 +1712,7 @@ impl ModelManager {
             speed_score: 0.0,
             supports_translation: false,
             is_recommended: false,
-            supported_languages: stem.split('-').map(str::to_string).collect(),
+            supported_languages: crate::engine_supervisor::tiny::langs_from_file_stem(stem),
             supports_language_selection: true,
             is_custom: true,
             supports_streaming: false,
@@ -3198,6 +3198,26 @@ mod tests {
         assert!(!tiny.supports_streaming);
         // The VAD file is not a model of its own.
         assert_eq!(models.len(), 1);
+    }
+
+    #[test]
+    fn tinyasr_menu_languages_come_only_from_language_codes() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("EN-RU-UK.tzf"), b"tzf").unwrap();
+        fs::write(temp_dir.path().join("tinyasr-v9.tzf"), b"tzf").unwrap();
+        fs::write(temp_dir.path().join("silero_vad.onnx"), b"onnx").unwrap();
+
+        let mut models = HashMap::new();
+        ModelManager::discover_custom_transcribe_models(temp_dir.path(), &mut models).unwrap();
+
+        let upper = models
+            .get("tinyasr-EN-RU-UK")
+            .expect("upper-case file listed");
+        assert_eq!(upper.supported_languages, vec!["en", "ru", "uk"]);
+        let unnamed = models
+            .get("tinyasr-tinyasr-v9")
+            .expect("unnamed file listed");
+        assert!(unnamed.supported_languages.is_empty());
     }
 
     #[test]

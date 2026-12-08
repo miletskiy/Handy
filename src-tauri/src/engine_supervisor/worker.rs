@@ -17,7 +17,8 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use transcribe_cpp::{
-    Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, Session, Stream,
+    Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, RunOptions, Session,
+    Stream,
 };
 
 /// Prefix on worker log lines so the parent can tell them apart from raw
@@ -110,12 +111,7 @@ pub fn run() -> i32 {
             } => {
                 // Free any previous model first to avoid holding two at once.
                 session = None;
-                let loaded = if is_tinyasr_model(&path) {
-                    load_tiny(&path)
-                } else {
-                    load(&path, backend, device).map(|(s, info)| (Engine::Cpp(s), info))
-                };
-                match loaded {
+                match load_engine(&path, backend, device) {
                     Ok(loaded) => {
                         let info = loaded.1.clone();
                         session = Some(loaded);
@@ -125,27 +121,11 @@ pub fn run() -> i32 {
                 }
             }
             Request::Run { options } => match session.as_mut() {
-                Some((Engine::Tiny(engine), _)) => {
-                    let language = options.language.clone();
-                    let text = engine.transcribe(&pcm, language.as_deref());
-                    Response::Transcript(tiny_transcript(text, language))
-                }
-                Some((Engine::Cpp(session), info)) => {
-                    if inject_fault("run", info.on_gpu) {
-                        injected_backend_error()
-                    } else {
-                        match session.run(&pcm, &options) {
-                            Ok(transcript) => Response::Transcript(transcript),
-                            Err(e) => run_error(e),
-                        }
-                    }
-                }
+                Some((engine, info)) => run_engine(engine, info, &pcm, &options),
                 None => not_loaded(),
             },
             Request::StreamBegin { run, stream } => match session.as_mut() {
-                Some((Engine::Tiny(_), _)) => {
-                    Response::Error("tinyasr: streaming is not supported yet".to_string())
-                }
+                Some((Engine::Tiny(_), _)) => stream_begin_tiny(),
                 Some((Engine::Cpp(session), info)) => match session.stream(&run, &stream) {
                     Ok(stream) => {
                         if write_message(&mut output, &Response::Ok, None).is_err() {
@@ -295,6 +275,51 @@ fn run_error(e: transcribe_cpp::Error) -> Response {
 
 fn injected_backend_error() -> Response {
     Response::BackendError("injected backend error".to_string())
+}
+
+/// Load a model with the engine its file calls for.
+fn load_engine(
+    path: &Path,
+    backend: Backend,
+    device: DeviceSelector,
+) -> Result<(Engine, LoadedInfo), String> {
+    if is_tinyasr_model(path) {
+        load_tiny(path)
+    } else {
+        load(path, backend, device).map(|(s, info)| (Engine::Cpp(s), info))
+    }
+}
+
+/// One batch run on the loaded engine.
+fn run_engine(
+    engine: &mut Engine,
+    info: &LoadedInfo,
+    pcm: &[f32],
+    options: &RunOptions,
+) -> Response {
+    match engine {
+        Engine::Tiny(engine) => {
+            let out = engine.transcribe(pcm, options.language.as_deref());
+            Response::Transcript(tiny_transcript(
+                out.text,
+                out.language.or_else(|| options.language.clone()),
+            ))
+        }
+        Engine::Cpp(session) => {
+            if inject_fault("run", info.on_gpu) {
+                injected_backend_error()
+            } else {
+                match session.run(pcm, options) {
+                    Ok(transcript) => Response::Transcript(transcript),
+                    Err(e) => run_error(e),
+                }
+            }
+        }
+    }
+}
+
+fn stream_begin_tiny() -> Response {
+    Response::Error("tinyasr: streaming is not supported yet".to_string())
 }
 
 /// Load a tinyasr `.tzf` model (CPU only; backend and device don't apply).
@@ -541,5 +566,32 @@ fn take_stdout_for_protocol() -> io::Result<File> {
             return Err(io::Error::last_os_error());
         }
         Ok(File::from_raw_handle(handle as _))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs TINYASR_MODEL"]
+    fn worker_runs_a_tzf_model_end_to_end() {
+        let path = std::path::PathBuf::from(
+            std::env::var("TINYASR_MODEL").expect("set TINYASR_MODEL to a .tzf"),
+        );
+        let (mut engine, info) =
+            load_engine(&path, Backend::Auto, DeviceSelector::Auto).expect("load");
+        assert!(matches!(engine, Engine::Tiny(_)));
+        assert_eq!(info.arch, "tinyasr");
+
+        let silence = vec![0.0f32; 16_000];
+        match run_engine(&mut engine, &info, &silence, &RunOptions::default()) {
+            Response::Transcript(t) => assert_eq!(t.text, ""),
+            other => panic!("expected a transcript, got {other:?}"),
+        }
+        match stream_begin_tiny() {
+            Response::Error(e) => assert!(e.contains("streaming"), "{e}"),
+            other => panic!("expected an error, got {other:?}"),
+        }
     }
 }
