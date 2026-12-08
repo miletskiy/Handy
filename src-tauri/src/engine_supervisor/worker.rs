@@ -8,6 +8,7 @@
 use super::protocol::{
     read_message, write_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
 };
+use super::tiny::{is_tinyasr_model, tiny_loaded_info, tiny_transcript, TinyEngine};
 use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV};
 use log::{debug, error, warn, LevelFilter, Log, Metadata, Record};
 use std::fs::File;
@@ -22,6 +23,12 @@ use transcribe_cpp::{
 /// Prefix on worker log lines so the parent can tell them apart from raw
 /// native output (e.g. a `GGML_ASSERT` message right before an abort).
 pub(super) const LOG_LINE_PREFIX: &str = "\u{1}";
+
+/// The loaded recognizer: a transcribe.cpp session, or tinyasr for `.tzf`.
+enum Engine {
+    Cpp(Session),
+    Tiny(TinyEngine),
+}
 
 /// A request as handed from the stdin reader to the main loop.
 struct Incoming {
@@ -79,7 +86,7 @@ pub fn run() -> i32 {
     );
 
     let mut output = protocol_out;
-    let mut session: Option<(Session, LoadedInfo)> = None;
+    let mut session: Option<(Engine, LoadedInfo)> = None;
 
     while let Ok(Incoming { request, pcm }) = requests.recv() {
         let finished_run = matches!(request, Request::Run { .. });
@@ -103,7 +110,12 @@ pub fn run() -> i32 {
             } => {
                 // Free any previous model first to avoid holding two at once.
                 session = None;
-                match load(&path, backend, device) {
+                let loaded = if is_tinyasr_model(&path) {
+                    load_tiny(&path)
+                } else {
+                    load(&path, backend, device).map(|(s, info)| (Engine::Cpp(s), info))
+                };
+                match loaded {
                     Ok(loaded) => {
                         let info = loaded.1.clone();
                         session = Some(loaded);
@@ -113,7 +125,12 @@ pub fn run() -> i32 {
                 }
             }
             Request::Run { options } => match session.as_mut() {
-                Some((session, info)) => {
+                Some((Engine::Tiny(engine), _)) => {
+                    let language = options.language.clone();
+                    let text = engine.transcribe(&pcm, language.as_deref());
+                    Response::Transcript(tiny_transcript(text, language))
+                }
+                Some((Engine::Cpp(session), info)) => {
                     if inject_fault("run", info.on_gpu) {
                         injected_backend_error()
                     } else {
@@ -126,7 +143,10 @@ pub fn run() -> i32 {
                 None => not_loaded(),
             },
             Request::StreamBegin { run, stream } => match session.as_mut() {
-                Some((session, info)) => match session.stream(&run, &stream) {
+                Some((Engine::Tiny(_), _)) => {
+                    Response::Error("tinyasr: streaming is not supported yet".to_string())
+                }
+                Some((Engine::Cpp(session), info)) => match session.stream(&run, &stream) {
                     Ok(stream) => {
                         if write_message(&mut output, &Response::Ok, None).is_err() {
                             return 1;
@@ -275,6 +295,13 @@ fn run_error(e: transcribe_cpp::Error) -> Response {
 
 fn injected_backend_error() -> Response {
     Response::BackendError("injected backend error".to_string())
+}
+
+/// Load a tinyasr `.tzf` model (CPU only; backend and device don't apply).
+fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
+    let engine = TinyEngine::load(path)?;
+    let info = tiny_loaded_info(path, engine.langs());
+    Ok((Engine::Tiny(engine), info))
 }
 
 fn load(

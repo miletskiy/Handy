@@ -2,7 +2,9 @@
 //! models. Runs inside the transcribe worker next to transcribe.cpp; the
 //! worker picks it by the model file's extension.
 
+use super::protocol::LoadedInfo;
 use std::path::{Path, PathBuf};
+use transcribe_cpp::{Capabilities, TimestampKind, Transcript};
 
 /// Silero VAD file that must sit next to every `.tzf` model.
 pub const VAD_FILE_NAME: &str = "silero_vad.onnx";
@@ -66,6 +68,47 @@ impl TinyEngine {
         let pieces =
             tinyasr::Transcription::new(&self.models, pcm, &langs, tinyasr::DEFAULT_BEAM).collect();
         join_pieces(pieces)
+    }
+}
+
+/// What the worker reports for a loaded tinyasr model. Long-form: tinyasr
+/// cuts the recording at pauses itself, so Handy hands it the whole clip.
+pub fn tiny_loaded_info(path: &Path, langs: Vec<String>) -> LoadedInfo {
+    LoadedInfo {
+        arch: "tinyasr".to_string(),
+        variant: path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        backend: "cpu".to_string(),
+        device: "CPU".to_string(),
+        device_uuid: None,
+        on_gpu: false,
+        capabilities: Capabilities {
+            native_sample_rate: tinyasr::SAMPLE_RATE as i32,
+            languages: langs,
+            translate_target_languages: Vec::new(),
+            max_timestamp_kind: TimestampKind::None,
+            supports_language_detect: true,
+            supports_translate: false,
+            supports_streaming: false,
+            supports_spec_decode: false,
+            max_audio_ms: 0,
+        },
+        supports_initial_prompt: false,
+        supports_long_form: true,
+        supports_vocabulary: false,
+    }
+}
+
+/// A transcript carrying only the text (and language, when known).
+pub fn tiny_transcript(text: String, language: Option<String>) -> Transcript {
+    Transcript {
+        raw_text: text.clone(),
+        text,
+        language,
+        timestamp_kind: TimestampKind::None,
+        ..Default::default()
     }
 }
 
@@ -147,6 +190,41 @@ mod tests {
     fn join_pieces_empty_is_empty() {
         assert_eq!(join_pieces(vec![]), "");
         assert_eq!(join_pieces(vec![vec![], vec![]]), "");
+    }
+
+    fn en_ru_uk() -> Vec<String> {
+        ["en", "ru", "uk"].iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn tiny_loaded_info_is_long_form_batch() {
+        use crate::managers::transcription::policy::{
+            batch_decode, live_decode, BatchDecode, LiveDecode, ModelTraits,
+        };
+        let info = tiny_loaded_info(Path::new("/m/en-ru-uk.tzf"), en_ru_uk());
+        assert_eq!(info.arch, "tinyasr");
+        assert_eq!(info.variant, "en-ru-uk");
+        assert_eq!(info.backend, "cpu");
+        assert!(!info.on_gpu);
+        assert!(info.supports_long_form);
+        assert!(!info.supports_initial_prompt);
+        assert!(!info.supports_vocabulary);
+        assert!(!info.capabilities.supports_streaming);
+        assert!(!info.capabilities.supports_translate);
+        assert!(info.capabilities.supports_language_detect);
+        assert_eq!(info.capabilities.languages, en_ru_uk());
+        let traits = ModelTraits::of(&info);
+        // Whole recording in one run even with long-form chunking on.
+        assert_eq!(batch_decode(traits, true), BatchDecode::Whole);
+        assert_eq!(live_decode(traits, true), LiveDecode::None);
+    }
+
+    #[test]
+    fn tiny_transcript_carries_text() {
+        let t = tiny_transcript("Привіт, світ.".to_string(), Some("uk".to_string()));
+        assert_eq!(t.text, "Привіт, світ.");
+        assert_eq!(t.raw_text, "Привіт, світ.");
+        assert_eq!(t.language.as_deref(), Some("uk"));
     }
 
     fn model_path() -> PathBuf {
