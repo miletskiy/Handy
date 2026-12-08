@@ -1550,6 +1550,19 @@ impl ModelManager {
                 continue;
             }
 
+            // tinyasr `.tzf` models: no GGUF header to probe; their languages
+            // are in the file name (`en-ru-uk.tzf`), and they need Silero VAD
+            // in the same folder.
+            if crate::engine_supervisor::tiny::is_tinyasr_model(&path) {
+                if let Some(info) = Self::tinyasr_model_info(&path, &filename) {
+                    if !available_models.contains_key(&info.id) {
+                        info!("Discovered tinyasr model: {} ({})", info.id, filename);
+                        available_models.insert(info.id.clone(), info);
+                    }
+                }
+                continue;
+            }
+
             // Only process Whisper-family model files: legacy GGML `.bin` or
             // GGUF `.gguf` (both load through transcribe-cpp). Anything else —
             // including `.partial` downloads like "model.bin.partial" — is
@@ -1666,6 +1679,42 @@ impl ModelManager {
         }
 
         Ok(())
+    }
+
+    /// The menu entry for a tinyasr `.tzf` file, or None (with a warning)
+    /// when its Silero VAD file is missing.
+    fn tinyasr_model_info(path: &Path, filename: &str) -> Option<ModelInfo> {
+        let vad = crate::engine_supervisor::tiny::vad_path_for(path);
+        if !vad.is_file() {
+            warn!(
+                "Skipping tinyasr model {}: {} not found next to it",
+                filename,
+                crate::engine_supervisor::tiny::VAD_FILE_NAME
+            );
+            return None;
+        }
+        let stem = path.file_stem()?.to_str()?;
+        let size_mb = path.metadata().map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+        Some(ModelInfo {
+            id: format!("tinyasr-{stem}"),
+            name: format!("tinyasr ({stem})"),
+            description: "tinyasr by dkaraush, CPU".to_string(),
+            filename: filename.to_string(),
+            source: ModelSource::Local,
+            size_mb,
+            is_downloaded: true,
+            is_downloading: false,
+            partial_size: 0,
+            accuracy_score: 0.0,
+            speed_score: 0.0,
+            supports_translation: false,
+            is_recommended: false,
+            supported_languages: stem.split('-').map(str::to_string).collect(),
+            supports_language_selection: true,
+            is_custom: true,
+            supports_streaming: false,
+            supports_language_detection: true,
+        })
     }
 
     /// Discover transcribe-cpp-compatible GGUF models already present in the
@@ -3121,6 +3170,51 @@ mod tests {
         assert!(!models.contains_key("readme"));
         assert!(!models.contains_key("download.bin"));
         assert!(!models.contains_key("some-directory"));
+    }
+
+    #[test]
+    fn discovers_tinyasr_model_with_its_vad() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("en-ru-uk.tzf"), b"tzf").unwrap();
+        fs::write(temp_dir.path().join("silero_vad.onnx"), b"onnx").unwrap();
+
+        let mut models = HashMap::new();
+        ModelManager::discover_custom_transcribe_models(temp_dir.path(), &mut models).unwrap();
+
+        let tiny = models.get("tinyasr-en-ru-uk").expect("tinyasr model listed");
+        assert_eq!(tiny.name, "tinyasr (en-ru-uk)");
+        assert_eq!(tiny.description, "tinyasr by dkaraush, CPU");
+        assert_eq!(tiny.filename, "en-ru-uk.tzf");
+        assert!(matches!(tiny.source, ModelSource::Local));
+        assert!(tiny.is_downloaded);
+        assert_eq!(tiny.supported_languages, vec!["en", "ru", "uk"]);
+        assert!(tiny.supports_language_selection);
+        assert!(!tiny.supports_translation);
+        assert!(!tiny.supports_streaming);
+        // The VAD file is not a model of its own.
+        assert_eq!(models.len(), 1);
+    }
+
+    #[test]
+    fn skips_tinyasr_model_without_vad() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("en-ru-uk.tzf"), b"tzf").unwrap();
+        fs::write(temp_dir.path().join("en-ru-uk.tzf.gz"), b"gz").unwrap();
+
+        let mut models = HashMap::new();
+        ModelManager::discover_custom_transcribe_models(temp_dir.path(), &mut models).unwrap();
+        assert!(models.is_empty(), "{:?}", models.keys().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn ignores_compressed_tinyasr_model() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("en-ru-uk.tzf.gz"), b"gz").unwrap();
+        fs::write(temp_dir.path().join("silero_vad.onnx"), b"onnx").unwrap();
+
+        let mut models = HashMap::new();
+        ModelManager::discover_custom_transcribe_models(temp_dir.path(), &mut models).unwrap();
+        assert!(models.is_empty(), "{:?}", models.keys().collect::<Vec<_>>());
     }
 
     #[test]
