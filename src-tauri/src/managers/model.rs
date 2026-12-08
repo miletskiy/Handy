@@ -1694,7 +1694,10 @@ impl ModelManager {
             return None;
         }
         let stem = path.file_stem()?.to_str()?;
-        let size_mb = path.metadata().map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+        let size_mb = path
+            .metadata()
+            .map(|m| m.len() / (1024 * 1024))
+            .unwrap_or(0);
         Some(ModelInfo {
             id: format!("tinyasr-{stem}"),
             name: format!("tinyasr ({stem})"),
@@ -3181,7 +3184,9 @@ mod tests {
         let mut models = HashMap::new();
         ModelManager::discover_custom_transcribe_models(temp_dir.path(), &mut models).unwrap();
 
-        let tiny = models.get("tinyasr-en-ru-uk").expect("tinyasr model listed");
+        let tiny = models
+            .get("tinyasr-en-ru-uk")
+            .expect("tinyasr model listed");
         assert_eq!(tiny.name, "tinyasr (en-ru-uk)");
         assert_eq!(tiny.description, "tinyasr by dkaraush, CPU");
         assert_eq!(tiny.filename, "en-ru-uk.tzf");

@@ -27,7 +27,7 @@ pub(super) const LOG_LINE_PREFIX: &str = "\u{1}";
 /// The loaded recognizer: a transcribe.cpp session, or tinyasr for `.tzf`.
 enum Engine {
     Cpp(Session),
-    Tiny(TinyEngine),
+    Tiny(Box<TinyEngine>),
 }
 
 /// A request as handed from the stdin reader to the main loop.
@@ -301,7 +301,7 @@ fn injected_backend_error() -> Response {
 fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
     let engine = TinyEngine::load(path)?;
     let info = tiny_loaded_info(path, engine.langs());
-    Ok((Engine::Tiny(engine), info))
+    Ok((Engine::Tiny(Box::new(engine)), info))
 }
 
 fn load(

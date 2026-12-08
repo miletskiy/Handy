@@ -58,7 +58,11 @@ impl TinyEngine {
 
     /// The model's language codes, in its order.
     pub fn langs(&self) -> Vec<String> {
-        self.models.langs().into_iter().map(str::to_string).collect()
+        self.models
+            .langs()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     }
 
     /// Full-context pass over the whole recording (16 kHz mono).
@@ -275,7 +279,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let copy = dir.path().join("en-ru-uk.tzf");
         std::fs::copy(model_path(), &copy).expect("copy model");
-        let err = TinyEngine::load(&copy).err().expect("must fail without VAD");
+        let err = TinyEngine::load(&copy)
+            .err()
+            .expect("must fail without VAD");
         assert!(err.contains("silero_vad.onnx"), "{err}");
     }
 }
