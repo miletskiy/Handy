@@ -306,12 +306,12 @@ fn run_engine(
                 return injected_backend_error();
             }
             let setting = options.language.as_deref();
-            match tiny_guard("run", || Ok(engine.transcribe(pcm, setting))) {
+            match tiny_run(|| engine.transcribe(pcm, setting)) {
                 Ok(out) => Response::Transcript(tiny_transcript(
                     out.text,
                     transcript_language(out.language, &engine.langs(), setting),
                 )),
-                Err(e) => Response::Error(e),
+                Err(response) => response,
             }
         }
         Engine::Cpp(session) => {
@@ -339,9 +339,17 @@ fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
     Ok((Engine::Tiny(Box::new(engine)), info))
 }
 
-/// Run tinyasr code, turning a panic into an error so it fails only this
-/// load or run instead of killing the worker (which the parent would
-/// replace). A plain error, not a backend one: no GPU is involved.
+/// One tinyasr run. A panic mid-run may leave the engine in a broken state,
+/// so it is answered as a backend error: the parent drops this worker and
+/// the next dictation loads the model into a fresh one. The worker is
+/// CPU-only (`on_gpu` false), so this never marks the GPU unavailable.
+fn tiny_run<T>(f: impl FnOnce() -> T) -> Result<T, Response> {
+    tiny_guard("run", || Ok(f())).map_err(Response::BackendError)
+}
+
+/// Run tinyasr code, turning a panic into an error message instead of
+/// killing the worker. A load panic stays a plain error (nothing was
+/// loaded, so the worker is clean); a run panic goes through [`tiny_run`].
 fn tiny_guard<T>(stage: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
         let message = payload
@@ -623,6 +631,17 @@ mod tests {
             tiny_guard("run", || Err::<(), _>("plain".to_string())),
             Err("plain".to_string())
         );
+    }
+
+    #[test]
+    fn tiny_run_panic_is_a_backend_error() {
+        match tiny_run(|| -> u32 { panic!("bad state") }) {
+            Err(Response::BackendError(e)) => {
+                assert_eq!(e, "tinyasr panicked during run: bad state")
+            }
+            other => panic!("expected a backend error, got {other:?}"),
+        }
+        assert_eq!(tiny_run(|| 3).ok(), Some(3));
     }
 
     #[test]
