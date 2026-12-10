@@ -306,13 +306,13 @@ fn run_engine(
                 return injected_backend_error();
             }
             let setting = options.language.as_deref();
-            match tiny_run(|| engine.transcribe(pcm, setting)) {
-                Ok(out) => Response::Transcript(tiny_transcript(
+            tiny_run(|| {
+                let out = engine.transcribe(pcm, setting);
+                Response::Transcript(tiny_transcript(
                     out.text,
                     transcript_language(out.language, &engine.langs(), setting),
-                )),
-                Err(response) => response,
-            }
+                ))
+            })
         }
         Engine::Cpp(session) => {
             if inject_fault("run", info.on_gpu) {
@@ -343,8 +343,8 @@ fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
 /// so it is answered as a backend error: the parent drops this worker and
 /// the next dictation loads the model into a fresh one. The worker is
 /// CPU-only (`on_gpu` false), so this never marks the GPU unavailable.
-fn tiny_run<T>(f: impl FnOnce() -> T) -> Result<T, Response> {
-    tiny_guard("run", || Ok(f())).map_err(Response::BackendError)
+fn tiny_run(f: impl FnOnce() -> Response) -> Response {
+    tiny_guard("run", || Ok(f())).unwrap_or_else(Response::BackendError)
 }
 
 /// Run tinyasr code, turning a panic into an error message instead of
@@ -635,13 +635,14 @@ mod tests {
 
     #[test]
     fn tiny_run_panic_is_a_backend_error() {
-        match tiny_run(|| -> u32 { panic!("bad state") }) {
-            Err(Response::BackendError(e)) => {
-                assert_eq!(e, "tinyasr panicked during run: bad state")
-            }
+        match tiny_run(|| panic!("bad state")) {
+            Response::BackendError(e) => assert_eq!(e, "tinyasr panicked during run: bad state"),
             other => panic!("expected a backend error, got {other:?}"),
         }
-        assert_eq!(tiny_run(|| 3).ok(), Some(3));
+        match tiny_run(|| Response::Error("plain".to_string())) {
+            Response::Error(e) => assert_eq!(e, "plain"),
+            other => panic!("expected the closure's response, got {other:?}"),
+        }
     }
 
     #[test]
