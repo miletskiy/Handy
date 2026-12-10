@@ -12,7 +12,8 @@
 //! A worker that will only use the CPU is started CPU-only, so it never
 //! registers a GPU backend. One rule decides: the spec it loads asks for
 //! [`Backend::Cpu`] (the user's choice, or a fallback after a GPU failure),
-//! or the host must not use the GPU at all.
+//! the model is a tinyasr `.tzf` (CPU only, whatever the settings say), or
+//! the host must not use the GPU at all.
 
 use super::protocol::{
     encode_message, read_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
