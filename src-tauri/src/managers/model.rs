@@ -1685,8 +1685,13 @@ impl ModelManager {
     }
 
     /// The menu entry for a tinyasr `.tzf` file, or None (with a warning)
-    /// when its Silero VAD file is missing.
+    /// when it doesn't look like a whole tinyasr model (e.g. a copy still in
+    /// progress), its name isn't UTF-8, or its Silero VAD file is missing.
     fn tinyasr_model_info(path: &Path, filename: &str) -> Option<ModelInfo> {
+        if let Err(reason) = Self::check_tinyasr_file(path) {
+            warn!("Skipping tinyasr model {}: {}", filename, reason);
+            return None;
+        }
         let vad = crate::engine_supervisor::tiny::vad_path_for(path);
         if !vad.is_file() {
             warn!(
@@ -1696,11 +1701,15 @@ impl ModelManager {
             );
             return None;
         }
-        let stem = path.file_stem()?.to_str()?;
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            warn!("Skipping tinyasr model {}: its name is not UTF-8", filename);
+            return None;
+        };
         let size_mb = path
             .metadata()
             .map(|m| m.len() / (1024 * 1024))
             .unwrap_or(0);
+        let langs = crate::engine_supervisor::tiny::langs_from_file_stem(stem, WHISPER_LANGUAGES);
         Some(ModelInfo {
             id: format!("tinyasr-{stem}"),
             name: format!("tinyasr ({stem})"),
@@ -1715,15 +1724,37 @@ impl ModelManager {
             speed_score: 0.0,
             supports_translation: false,
             is_recommended: false,
-            supported_languages: crate::engine_supervisor::tiny::langs_from_file_stem(
-                stem,
-                WHISPER_LANGUAGES,
-            ),
-            supports_language_selection: true,
+            supports_language_selection: !langs.is_empty(),
+            supported_languages: langs,
             is_custom: true,
             supports_streaming: false,
             supports_language_detection: true,
         })
+    }
+
+    /// Cheap checks that a `.tzf` file is a whole tinyasr model: the format
+    /// magic at the start (first bytes only) and a plausible size. Real
+    /// models are tens of megabytes; a copy in progress is often far less.
+    fn check_tinyasr_file(path: &Path) -> Result<(), String> {
+        const MAGIC: &[u8] = b"TZF";
+        const MIN_SIZE: u64 = 1024 * 1024;
+        let size = path
+            .metadata()
+            .map_err(|e| format!("can't read its size: {e}"))?
+            .len();
+        if size < MIN_SIZE {
+            return Err(format!(
+                "only {size} bytes; incomplete copy? (expected at least {MIN_SIZE})"
+            ));
+        }
+        let mut head = [0u8; 3];
+        fs::File::open(path)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+            .map_err(|e| format!("can't read its header: {e}"))?;
+        if head != MAGIC {
+            return Err("not a tinyasr model (no TZF header)".to_string());
+        }
+        Ok(())
     }
 
     /// Discover transcribe-cpp-compatible GGUF models already present in the
@@ -3181,10 +3212,35 @@ mod tests {
         assert!(!models.contains_key("some-directory"));
     }
 
+    /// A file that passes the cheap `.tzf` checks (magic and minimum size).
+    fn write_fake_tzf(path: &Path) {
+        let mut bytes = b"TZF3".to_vec();
+        bytes.resize(1024 * 1024, 0);
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn skips_empty_truncated_or_foreign_tzf_files() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("silero_vad.onnx"), b"onnx").unwrap();
+        // A copy still in progress: empty, or only the start of the file.
+        fs::write(temp_dir.path().join("empty.tzf"), b"").unwrap();
+        fs::write(temp_dir.path().join("partial.tzf"), b"TZF3B\0\0\0").unwrap();
+        // Big enough, but not a tinyasr model.
+        fs::write(temp_dir.path().join("foreign.tzf"), vec![0u8; 1024 * 1024]).unwrap();
+        write_fake_tzf(&temp_dir.path().join("en-ru-uk.tzf"));
+
+        let mut models = HashMap::new();
+        ModelManager::discover_custom_transcribe_models(temp_dir.path(), &mut models).unwrap();
+        let mut ids: Vec<_> = models.keys().cloned().collect();
+        ids.sort();
+        assert_eq!(ids, vec!["tinyasr-en-ru-uk".to_string()]);
+    }
+
     #[test]
     fn discovers_tinyasr_model_with_its_vad() {
         let temp_dir = TempDir::new().unwrap();
-        fs::write(temp_dir.path().join("en-ru-uk.tzf"), b"tzf").unwrap();
+        write_fake_tzf(&temp_dir.path().join("en-ru-uk.tzf"));
         fs::write(temp_dir.path().join("silero_vad.onnx"), b"onnx").unwrap();
 
         let mut models = HashMap::new();
@@ -3209,8 +3265,8 @@ mod tests {
     #[test]
     fn tinyasr_menu_languages_come_only_from_language_codes() {
         let temp_dir = TempDir::new().unwrap();
-        fs::write(temp_dir.path().join("EN-RU-UK.tzf"), b"tzf").unwrap();
-        fs::write(temp_dir.path().join("tinyasr-v9.tzf"), b"tzf").unwrap();
+        write_fake_tzf(&temp_dir.path().join("EN-RU-UK.tzf"));
+        write_fake_tzf(&temp_dir.path().join("tinyasr-v9.tzf"));
         fs::write(temp_dir.path().join("silero_vad.onnx"), b"onnx").unwrap();
 
         let mut models = HashMap::new();
@@ -3224,12 +3280,14 @@ mod tests {
             .get("tinyasr-tinyasr-v9")
             .expect("unnamed file listed");
         assert!(unnamed.supported_languages.is_empty());
+        // No languages to pick from, so no language picker.
+        assert!(!unnamed.supports_language_selection);
     }
 
     #[test]
     fn skips_tinyasr_model_without_vad() {
         let temp_dir = TempDir::new().unwrap();
-        fs::write(temp_dir.path().join("en-ru-uk.tzf"), b"tzf").unwrap();
+        write_fake_tzf(&temp_dir.path().join("en-ru-uk.tzf"));
         fs::write(temp_dir.path().join("en-ru-uk.tzf.gz"), b"gz").unwrap();
 
         let mut models = HashMap::new();
