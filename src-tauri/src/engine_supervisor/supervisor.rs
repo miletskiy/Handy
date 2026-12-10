@@ -17,6 +17,7 @@
 use super::protocol::{
     encode_message, read_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
 };
+use super::tiny::is_tinyasr_model;
 use super::worker::LOG_LINE_PREFIX;
 use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV, WORKER_FLAG};
 use log::{debug, error, info, warn, Level};
@@ -121,8 +122,11 @@ impl LoadSpec {
         matches!(self.device, DeviceSelector::Index(_))
     }
 
+    /// CPU-only: the CPU backend setting, or a tinyasr model (which never
+    /// uses a GPU, so its worker registers no GPU backends and losing it
+    /// never marks the GPU unavailable).
     fn cpu_only(&self) -> bool {
-        self.backend == Backend::Cpu
+        self.backend == Backend::Cpu || is_tinyasr_model(&self.path)
     }
 
     fn cpu(&self) -> Self {
@@ -702,6 +706,12 @@ impl Owner {
 
     fn load(&mut self, spec: LoadSpec) -> Result<LoadedInfo, EngineError> {
         self.unload();
+        if spec.pinned() && is_tinyasr_model(&spec.path) {
+            warn!(
+                "Ignoring the chosen device for tinyasr model '{}': tinyasr runs on CPU only",
+                spec.path.display()
+            );
+        }
         self.spec = Some(spec);
         let result = self.start();
         if result.is_err() {
@@ -1513,6 +1523,22 @@ fn forward_worker_log(line: &str) {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    #[test]
+    fn tinyasr_specs_are_cpu_only_and_gguf_specs_unchanged() {
+        let spec = |path: &str, backend, device| LoadSpec {
+            path: PathBuf::from(path),
+            backend,
+            device,
+        };
+        // tinyasr never touches a GPU, whatever the setting says.
+        assert!(spec("/m/en-ru-uk.tzf", Backend::Auto, DeviceSelector::Auto).cpu_only());
+        assert!(spec("/m/x.TZF", Backend::Auto, DeviceSelector::Index(1)).cpu_only());
+        // transcribe.cpp models follow the backend setting as before.
+        assert!(!spec("/m/x.gguf", Backend::Auto, DeviceSelector::Auto).cpu_only());
+        assert!(!spec("/m/x.tzf.gz", Backend::Auto, DeviceSelector::Auto).cpu_only());
+        assert!(spec("/m/x.gguf", Backend::Cpu, DeviceSelector::Auto).cpu_only());
+    }
 
     #[test]
     fn deadlines_scale_with_the_audio_above_a_floor() {
