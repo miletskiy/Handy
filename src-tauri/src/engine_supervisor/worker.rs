@@ -8,11 +8,14 @@
 use super::protocol::{
     read_message, write_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
 };
-use super::tiny::{is_tinyasr_model, tiny_loaded_info, tiny_transcript, TinyEngine};
+use super::tiny::{
+    is_tinyasr_model, tiny_loaded_info, tiny_transcript, transcript_language, TinyEngine,
+};
 use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV};
 use log::{debug, error, warn, LevelFilter, Log, Metadata, Record};
 use std::fs::File;
 use std::io::{self, BufReader, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
@@ -299,11 +302,17 @@ fn run_engine(
 ) -> Response {
     match engine {
         Engine::Tiny(engine) => {
-            let out = engine.transcribe(pcm, options.language.as_deref());
-            Response::Transcript(tiny_transcript(
-                out.text,
-                out.language.or_else(|| options.language.clone()),
-            ))
+            if inject_fault("run", false) {
+                return injected_backend_error();
+            }
+            let setting = options.language.as_deref();
+            match tiny_guard("run", || Ok(engine.transcribe(pcm, setting))) {
+                Ok(out) => Response::Transcript(tiny_transcript(
+                    out.text,
+                    transcript_language(out.language, &engine.langs(), setting),
+                )),
+                Err(e) => Response::Error(e),
+            }
         }
         Engine::Cpp(session) => {
             if inject_fault("run", info.on_gpu) {
@@ -324,9 +333,24 @@ fn stream_begin_tiny() -> Response {
 
 /// Load a tinyasr `.tzf` model (CPU only; backend and device don't apply).
 fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
-    let engine = TinyEngine::load(path)?;
+    inject_fault("load", false);
+    let engine = tiny_guard("load", || TinyEngine::load(path))?;
     let info = tiny_loaded_info(path, engine.langs());
     Ok((Engine::Tiny(Box::new(engine)), info))
+}
+
+/// Run tinyasr code, turning a panic into an error so it fails only this
+/// load or run instead of killing the worker (which the parent would
+/// replace). A plain error, not a backend one: no GPU is involved.
+fn tiny_guard<T>(stage: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        Err(format!("tinyasr panicked during {stage}: {message}"))
+    })
 }
 
 fn load(
@@ -572,6 +596,34 @@ fn take_stdout_for_protocol() -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_engine_routes_a_tzf_path_to_tinyasr() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("en-ru-uk.tzf");
+        let err = load_engine(&missing, Backend::Auto, DeviceSelector::Auto)
+            .err()
+            .expect("a missing model must fail");
+        assert!(err.contains("tinyasr"), "{err}");
+        assert!(err.contains("en-ru-uk.tzf"), "{err}");
+    }
+
+    #[test]
+    fn tiny_guard_turns_a_panic_into_an_error() {
+        let err = tiny_guard("load", || -> Result<(), String> { panic!("boom") })
+            .expect_err("a panic must become an error");
+        assert_eq!(err, "tinyasr panicked during load: boom");
+        let err = tiny_guard("run", || -> Result<(), String> {
+            panic!("{}", String::from("owned"))
+        })
+        .expect_err("a panic must become an error");
+        assert_eq!(err, "tinyasr panicked during run: owned");
+        assert_eq!(tiny_guard("run", || Ok::<_, String>(7)), Ok(7));
+        assert_eq!(
+            tiny_guard("run", || Err::<(), _>("plain".to_string())),
+            Err("plain".to_string())
+        );
+    }
 
     #[test]
     #[ignore = "needs TINYASR_MODEL"]

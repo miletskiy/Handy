@@ -141,6 +141,21 @@ pub fn langs_from_file_stem(stem: &str) -> Vec<String> {
         .collect()
 }
 
+/// The language to report for a transcript: the recognized one, else the
+/// setting when the model has that language (so never `auto` or a language
+/// the model can't speak), else None.
+pub fn transcript_language(
+    detected: Option<String>,
+    model_langs: &[String],
+    setting: Option<&str>,
+) -> Option<String> {
+    detected.or_else(|| {
+        langs_for(model_langs, setting)
+            .first()
+            .map(|l| l.to_string())
+    })
+}
+
 /// `[language]` when the model has it (case ignored), else `[]`, which lets
 /// tinyasr pick among all of the model's languages.
 fn langs_for<'a>(model_langs: &'a [String], language: Option<&str>) -> Vec<&'a str> {
@@ -210,6 +225,20 @@ mod tests {
         assert!(langs_for(&model, Some("de")).is_empty());
         assert!(langs_for(&model, Some("auto")).is_empty());
         assert!(langs_for(&model, None).is_empty());
+    }
+
+    #[test]
+    fn transcript_language_falls_back_only_to_a_model_language() {
+        let model = en_ru_uk();
+        let lang = |detected: Option<&str>, setting: Option<&str>| {
+            transcript_language(detected.map(str::to_string), &model, setting)
+        };
+        assert_eq!(lang(Some("ru"), Some("uk")).as_deref(), Some("ru"));
+        assert_eq!(lang(None, Some("uk")).as_deref(), Some("uk"));
+        assert_eq!(lang(None, Some("UK")).as_deref(), Some("uk"));
+        assert_eq!(lang(None, Some("auto")), None);
+        assert_eq!(lang(None, Some("de")), None);
+        assert_eq!(lang(None, None), None);
     }
 
     #[test]
