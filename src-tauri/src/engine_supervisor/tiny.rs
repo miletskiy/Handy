@@ -193,14 +193,17 @@ fn langs_for<'a>(model_langs: &'a [String], language: Option<&str>) -> Vec<&'a s
         .unwrap_or_default()
 }
 
-/// Words joined by spaces (none before a `join` word), pieces by spaces.
+/// Words joined by spaces (none before a `join` word), pieces always by a
+/// space: a `join` word only glues within its own piece.
 fn join_pieces(pieces: Vec<Vec<tinyasr::Word>>) -> String {
     let mut text = String::new();
-    for word in pieces.into_iter().flatten() {
-        if !text.is_empty() && !word.join {
-            text.push(' ');
+    for piece in pieces {
+        for (i, word) in piece.into_iter().enumerate() {
+            if !text.is_empty() && (i == 0 || !word.join) {
+                text.push(' ');
+            }
+            text.push_str(&word.text);
         }
-        text.push_str(&word.text);
     }
     text.trim().to_string()
 }
@@ -297,6 +300,15 @@ mod tests {
     fn join_pieces_glues_join_words() {
         let text = join_pieces(vec![vec![w("ab", false), w("cd", true), w("ef", false)]]);
         assert_eq!(text, "abcd ef");
+    }
+
+    #[test]
+    fn join_pieces_never_glues_across_pieces() {
+        let text = join_pieces(vec![vec![w("ab", false)], vec![w("cd", true), w("ef", true)]]);
+        assert_eq!(text, "ab cdef");
+        // An empty piece adds no extra space.
+        let text = join_pieces(vec![vec![w("ab", false)], vec![], vec![w("cd", false)]]);
+        assert_eq!(text, "ab cd");
     }
 
     #[test]
