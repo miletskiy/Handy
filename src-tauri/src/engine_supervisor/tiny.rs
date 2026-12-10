@@ -304,7 +304,10 @@ mod tests {
 
     #[test]
     fn join_pieces_never_glues_across_pieces() {
-        let text = join_pieces(vec![vec![w("ab", false)], vec![w("cd", true), w("ef", true)]]);
+        let text = join_pieces(vec![
+            vec![w("ab", false)],
+            vec![w("cd", true), w("ef", true)],
+        ]);
         assert_eq!(text, "ab cdef");
         // An empty piece adds no extra space.
         let text = join_pieces(vec![vec![w("ab", false)], vec![], vec![w("cd", false)]]);
