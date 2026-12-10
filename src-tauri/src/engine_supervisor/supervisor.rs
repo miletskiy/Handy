@@ -130,6 +130,23 @@ impl LoadSpec {
         self.backend == Backend::Cpu || is_tinyasr_model(&self.path)
     }
 
+    /// tinyasr runs on the CPU whatever device was chosen, so a pinned
+    /// device is dropped: otherwise `pinned()` would stay true and a
+    /// crash or hang would never be retried.
+    fn without_tinyasr_pin(self) -> Self {
+        if self.pinned() && is_tinyasr_model(&self.path) {
+            warn!(
+                "Ignoring the chosen device for tinyasr model '{}': tinyasr runs on CPU only",
+                self.path.display()
+            );
+            return Self {
+                device: DeviceSelector::Auto,
+                ..self
+            };
+        }
+        self
+    }
+
     fn cpu(&self) -> Self {
         Self {
             path: self.path.clone(),
@@ -707,13 +724,7 @@ impl Owner {
 
     fn load(&mut self, spec: LoadSpec) -> Result<LoadedInfo, EngineError> {
         self.unload();
-        if spec.pinned() && is_tinyasr_model(&spec.path) {
-            warn!(
-                "Ignoring the chosen device for tinyasr model '{}': tinyasr runs on CPU only",
-                spec.path.display()
-            );
-        }
-        self.spec = Some(spec);
+        self.spec = Some(spec.without_tinyasr_pin());
         let result = self.start();
         if result.is_err() {
             self.spec = None;
@@ -1539,6 +1550,23 @@ mod unit_tests {
         assert!(!spec("/m/x.gguf", Backend::Auto, DeviceSelector::Auto).cpu_only());
         assert!(!spec("/m/x.tzf.gz", Backend::Auto, DeviceSelector::Auto).cpu_only());
         assert!(spec("/m/x.gguf", Backend::Cpu, DeviceSelector::Auto).cpu_only());
+    }
+
+    #[test]
+    fn a_pinned_tinyasr_spec_is_unpinned() {
+        let spec = |path: &str| LoadSpec {
+            path: PathBuf::from(path),
+            backend: Backend::Auto,
+            device: DeviceSelector::Index(1),
+        };
+        // tinyasr ignores the chosen device, so its failures get the usual
+        // retry instead of the pinned "report, don't hide" path.
+        let tiny = spec("/m/en-ru-uk.tzf").without_tinyasr_pin();
+        assert!(!tiny.pinned());
+        assert!(matches!(tiny.device, DeviceSelector::Auto));
+        // A transcribe.cpp model keeps its chosen device.
+        let gguf = spec("/m/x.gguf").without_tinyasr_pin();
+        assert!(matches!(gguf.device, DeviceSelector::Index(1)));
     }
 
     #[test]
