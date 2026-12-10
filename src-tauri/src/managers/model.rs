@@ -3220,6 +3220,13 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs TINYASR_MODEL"]
+    fn real_tinyasr_model_passes_the_file_check() {
+        let path = PathBuf::from(std::env::var("TINYASR_MODEL").expect("set TINYASR_MODEL"));
+        assert_eq!(ModelManager::check_tinyasr_file(&path), Ok(()));
+    }
+
+    #[test]
     fn skips_empty_truncated_or_foreign_tzf_files() {
         let temp_dir = TempDir::new().unwrap();
         fs::write(temp_dir.path().join("silero_vad.onnx"), b"onnx").unwrap();
