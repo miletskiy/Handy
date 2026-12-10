@@ -392,6 +392,9 @@ mod tests {
         let engine = TinyEngine::load(&model_path()).expect("load");
         for (name, pcm) in [
             ("empty", Vec::new()),
+            // 160 samples: shorter than one 512-sample VAD window.
+            ("10 ms", vec![0.01f32; tinyasr::SAMPLE_RATE as usize / 100]),
+            // 1600 samples: a few VAD windows of near-silence.
             ("100 ms", vec![0.01f32; tinyasr::SAMPLE_RATE as usize / 10]),
         ] {
             for language in [Some("uk"), None] {
