@@ -384,6 +384,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs TINYASR_MODEL"]
+    fn transcribe_empty_and_sub_vad_window_audio_is_empty() {
+        let engine = TinyEngine::load(&model_path()).expect("load");
+        for (name, pcm) in [
+            ("empty", Vec::new()),
+            ("100 ms", vec![0.01f32; tinyasr::SAMPLE_RATE as usize / 10]),
+        ] {
+            for language in [Some("uk"), None] {
+                let out = engine.transcribe(&pcm, language);
+                assert_eq!(out.text, "", "{name} {language:?}");
+                assert_eq!(out.language, None, "{name} {language:?}");
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "needs TINYASR_MODEL and TINYASR_WAV"]
     fn transcribe_wav_is_nonempty() {
         let engine = TinyEngine::load(&model_path()).expect("load");
