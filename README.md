@@ -418,7 +418,7 @@ Handy can auto-discover custom Whisper GGML models placed in the `models` direct
 
 **How to use:**
 
-1. Build Handy with the feature: `bun run tauri build -- --features tinyasr` (or `bun run tauri dev -- --features tinyasr`)
+1. Build Handy with the feature: `bun run tauri build --features tinyasr` (or `bun run tauri dev --features tinyasr`)
 2. Download a model and the Silero VAD from the tinyasr revision pinned in `src-tauri/Cargo.toml`:
    - `https://raw.githubusercontent.com/dkaraush/tinyasr/f23187c8fe49c6a6bb6ddf4ff887a8dfa25d9784/models/en-ru-uk.tzf.gz` (other `<langs>.tzf.gz` files are in the same folder)
    - `https://raw.githubusercontent.com/dkaraush/tinyasr/f23187c8fe49c6a6bb6ddf4ff887a8dfa25d9784/models/silero_vad.onnx.gz`
@@ -430,7 +430,7 @@ Handy can auto-discover custom Whisper GGML models placed in the `models` direct
 
 - The `.gz` files are not detected; a `.tzf` without `silero_vad.onnx` next to it is skipped
 - Languages are read from the filename, so keep the language codes in it
-- tinyasr is GPL-3.0-or-later: a Handy build with the `tinyasr` feature is distributed under GPL-3.0-or-later as a whole
+- tinyasr is GPL-3.0-or-later: a Handy build with the `tinyasr` feature is distributed under GPL-3.0-or-later as a whole. Whoever distributes such a build must ship the GPL-3.0 licence text with it and offer the corresponding source; Handy's own code stays MIT.
 
 ### Linux Startup Crashes or Instability
 
