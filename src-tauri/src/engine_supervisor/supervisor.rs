@@ -1894,15 +1894,27 @@ mod tests {
             .unwrap();
     }
 
-    /// A tinyasr `.tzf` model in a real worker (needs a worker exe built
-    /// with `--features tinyasr` and `TINYASR_MODEL`): it loads CPU-only, a
+    /// A tinyasr `.tzf` model in a real worker: it loads CPU-only, a
     /// backend error fails only that dictation without touching the GPU,
     /// the next dictation runs in a fresh worker, and a GGUF model loaded
     /// afterwards still gets the GPU.
+    ///
+    /// Needs: `HANDY_TRANSCRIBE_WORKER_EXE` built with `--features tinyasr`,
+    /// `TINYASR_MODEL` (a `.tzf` with `silero_vad.onnx` next to it),
+    /// `HANDY_TEST_MODEL` (a GGUF), `HANDY_TEST_WAV` with speech in one of
+    /// the tinyasr model's languages, and a GPU.
     #[cfg(feature = "tinyasr")]
     #[test]
     #[ignore]
     fn tinyasr_worker_recovers_and_leaves_the_gpu_alone() {
+        /// Clears the injected fault even when an assertion fails.
+        struct ClearFault;
+        impl Drop for ClearFault {
+            fn drop(&mut self) {
+                set_fault(None, false);
+            }
+        }
+
         let pcm = test_pcm();
         let tzf = LoadSpec {
             path: env_path("TINYASR_MODEL"),
@@ -1910,6 +1922,7 @@ mod tests {
             device: DeviceSelector::Index(0),
         };
         set_fault(Some("backend@run"), false);
+        let _clear_fault = ClearFault;
         let engine = EngineSupervisor::new(true);
         let info = engine.load(tzf).unwrap();
         assert_eq!(info.arch, "tinyasr");

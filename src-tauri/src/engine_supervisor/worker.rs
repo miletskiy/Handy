@@ -338,8 +338,8 @@ fn stream_begin_tiny() -> Response {
     Response::Error("tinyasr: streaming is not supported yet".to_string())
 }
 
-#[cfg(feature = "tinyasr")]
 /// Load a tinyasr `.tzf` model (CPU only; backend and device don't apply).
+#[cfg(feature = "tinyasr")]
 fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
     inject_fault("load", false);
     let engine = tiny_guard("load", || TinyEngine::load(path))?;
@@ -347,19 +347,19 @@ fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
     Ok((Engine::Tiny(Box::new(engine)), info))
 }
 
-#[cfg(feature = "tinyasr")]
 /// One tinyasr run. A panic mid-run may leave the engine in a broken state,
 /// so it is answered as a backend error: the parent drops this worker and
 /// the next dictation loads the model into a fresh one. The worker is
 /// CPU-only (`on_gpu` false), so this never marks the GPU unavailable.
+#[cfg(feature = "tinyasr")]
 fn tiny_run(f: impl FnOnce() -> Response) -> Response {
     tiny_guard("run", || Ok(f())).unwrap_or_else(Response::BackendError)
 }
 
-#[cfg(feature = "tinyasr")]
 /// Run tinyasr code, turning a panic into an error message instead of
 /// killing the worker. A load panic stays a plain error (nothing was
 /// loaded, so the worker is clean); a run panic goes through [`tiny_run`].
+#[cfg(feature = "tinyasr")]
 fn tiny_guard<T>(stage: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
         let message = payload

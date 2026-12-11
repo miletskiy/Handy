@@ -363,6 +363,7 @@ mod tests {
             (Vec::new(), "uk".to_string()),
             piece("Bye.", "en"),
         ]);
+        assert_eq!(gap.text, "Hello. Bye.");
         assert_eq!(gap.language.as_deref(), Some("en"));
 
         // Nothing said: no language.

@@ -3453,11 +3453,12 @@ mod tests {
             rescan(dir, &mut models);
             assert!(models[id].is_downloaded);
 
-            // VAD gone: the model can't load, so it leaves the menu.
+            // VAD gone: the model can't load, so its custom entry is removed
+            // (a custom entry with no file would offer a Download that fails).
             fs::remove_file(dir.join("silero_vad.onnx")).unwrap();
             rescan(dir, &mut models);
             assert!(
-                !models.get(id).is_some_and(|m| m.is_downloaded),
+                !models.contains_key(id),
                 "{:?}",
                 models.keys().collect::<Vec<_>>()
             );
