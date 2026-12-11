@@ -1894,6 +1894,47 @@ mod tests {
             .unwrap();
     }
 
+    /// A tinyasr `.tzf` model in a real worker (needs a worker exe built
+    /// with `--features tinyasr` and `TINYASR_MODEL`): it loads CPU-only, a
+    /// backend error fails only that dictation without touching the GPU,
+    /// the next dictation runs in a fresh worker, and a GGUF model loaded
+    /// afterwards still gets the GPU.
+    #[cfg(feature = "tinyasr")]
+    #[test]
+    #[ignore]
+    fn tinyasr_worker_recovers_and_leaves_the_gpu_alone() {
+        let pcm = test_pcm();
+        let tzf = LoadSpec {
+            path: env_path("TINYASR_MODEL"),
+            backend: Backend::Auto,
+            device: DeviceSelector::Index(0),
+        };
+        set_fault(Some("backend@run"), false);
+        let engine = EngineSupervisor::new(true);
+        let info = engine.load(tzf).unwrap();
+        assert_eq!(info.arch, "tinyasr");
+        assert!(!info.on_gpu);
+        assert!(
+            engine
+                .transcribe(pcm.clone(), RunOptions::default())
+                .is_err(),
+            "the injected backend error fails this dictation"
+        );
+        assert!(!engine.shared.gpu_unavailable());
+        let transcript = engine
+            .transcribe(pcm.clone(), RunOptions::default())
+            .unwrap();
+        println!("tinyasr after a backend error: {}", transcript.text);
+        assert!(!transcript.text.is_empty());
+        assert_eq!(engine.loaded().unwrap().arch, "tinyasr");
+        set_fault(None, false);
+
+        let info = engine.load(spec()).unwrap();
+        assert!(info.on_gpu, "needs a GPU and a GGUF HANDY_TEST_MODEL");
+        assert_eq!(worker_count(), 1);
+        engine.transcribe(pcm, RunOptions::default()).unwrap();
+    }
+
     /// A crash that only happens on the GPU: the dictation succeeds on CPU,
     /// the GPU is marked unavailable, and later loads use CPU.
     #[test]
