@@ -412,6 +412,26 @@ Handy can auto-discover custom Whisper GGML models placed in the `models` direct
 - The model must be a valid Whisper GGML format (`.bin` file)
 - Model name is derived from the filename (e.g., `my-custom-model.bin` → "My Custom Model")
 
+### tinyasr Models (Optional Build Feature)
+
+[tinyasr](https://github.com/dkaraush/tinyasr) is a pure-Rust, CPU-only recognizer (e.g. English/Russian/Ukrainian in one model). It is not part of the default build.
+
+**How to use:**
+
+1. Build Handy with the feature: `bun run tauri build -- --features tinyasr` (or `bun run tauri dev -- --features tinyasr`)
+2. Download a model and the Silero VAD from the tinyasr revision pinned in `src-tauri/Cargo.toml`:
+   - `https://raw.githubusercontent.com/dkaraush/tinyasr/f23187c8fe49c6a6bb6ddf4ff887a8dfa25d9784/models/en-ru-uk.tzf.gz` (other `<langs>.tzf.gz` files are in the same folder)
+   - `https://raw.githubusercontent.com/dkaraush/tinyasr/f23187c8fe49c6a6bb6ddf4ff887a8dfa25d9784/models/silero_vad.onnx.gz`
+3. Decompress **both** files (`gunzip en-ru-uk.tzf.gz silero_vad.onnx.gz`)
+4. Place `<langs>.tzf` (e.g. `en-ru-uk.tzf`) and `silero_vad.onnx` together in your `models` directory (see paths above). Copy under a temporary name and rename when the copy is done.
+5. Click **Rescan** on the Models settings page (or restart Handy); the model appears as "tinyasr (en-ru-uk)"
+
+**Important:**
+
+- The `.gz` files are not detected; a `.tzf` without `silero_vad.onnx` next to it is skipped
+- Languages are read from the filename, so keep the language codes in it
+- tinyasr is GPL-3.0-or-later: a Handy build with the `tinyasr` feature is distributed under GPL-3.0-or-later as a whole
+
 ### Linux Startup Crashes or Instability
 
 If Handy fails to start reliably on Linux — for example, it crashes shortly after launch, never shows its window, or reports a Wayland protocol error — try the steps below in order.
