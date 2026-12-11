@@ -80,11 +80,14 @@ impl TinyEngine {
         let model_langs = self.langs();
         let langs = langs_for(&model_langs, language);
         let mut run = tinyasr::Transcription::new(&self.models, pcm, &langs, tinyasr::DEFAULT_BEAM);
-        let pieces: Vec<_> = run.by_ref().collect();
-        let text = join_pieces(pieces);
-        // The language of the last piece; meaningless when nothing was said.
-        let language = (!text.is_empty()).then(|| run.lang().to_string());
-        TinyText { text, language }
+        // `lang()` right after a piece is that piece's language (Handy binds
+        // no tinypar model, so there is no lookahead past it).
+        let pieces = std::iter::from_fn(|| {
+            let piece = run.next()?;
+            let lang = run.lang().to_string();
+            Some((piece, lang))
+        });
+        fold_pieces(pieces)
     }
 }
 
@@ -193,11 +196,24 @@ fn langs_for<'a>(model_langs: &'a [String], language: Option<&str>) -> Vec<&'a s
         .unwrap_or_default()
 }
 
-/// Words joined by spaces (none before a `join` word), pieces always by a
-/// space: a `join` word only glues within its own piece.
-fn join_pieces(pieces: Vec<Vec<tinyasr::Word>>) -> String {
+/// The text of a pass from its pieces and their languages. Words are
+/// joined by spaces (none before a `join` word), pieces always by a space:
+/// a `join` word only glues within its own piece. The language is reported
+/// only when every piece with words agrees (as Handy does across chunks);
+/// mixed languages, or nothing said, leave it None.
+fn fold_pieces(pieces: impl IntoIterator<Item = (Vec<tinyasr::Word>, String)>) -> TinyText {
     let mut text = String::new();
-    for piece in pieces {
+    let mut language: Option<String> = None;
+    let mut mixed = false;
+    for (piece, lang) in pieces {
+        if piece.is_empty() {
+            continue;
+        }
+        match &language {
+            None => language = Some(lang),
+            Some(first) if *first != lang => mixed = true,
+            Some(_) => {}
+        }
         for (i, word) in piece.into_iter().enumerate() {
             if !text.is_empty() && (i == 0 || !word.join) {
                 text.push(' ');
@@ -205,7 +221,9 @@ fn join_pieces(pieces: Vec<Vec<tinyasr::Word>>) -> String {
             text.push_str(&word.text);
         }
     }
-    text.trim().to_string()
+    let text = text.trim().to_string();
+    let language = language.filter(|_| !mixed && !text.is_empty());
+    TinyText { text, language }
 }
 
 #[cfg(test)]
@@ -312,6 +330,45 @@ mod tests {
         // An empty piece adds no extra space.
         let text = join_pieces(vec![vec![w("ab", false)], vec![], vec![w("cd", false)]]);
         assert_eq!(text, "ab cd");
+    }
+
+    /// The text of pieces all in one language.
+    fn join_pieces(pieces: Vec<Vec<Word>>) -> String {
+        fold_pieces(pieces.into_iter().map(|p| (p, "en".to_string()))).text
+    }
+
+    fn piece(text: &str, lang: &str) -> (Vec<Word>, String) {
+        (vec![w(text, false)], lang.to_string())
+    }
+
+    #[test]
+    fn fold_pieces_reports_a_language_only_when_all_pieces_agree() {
+        let same = fold_pieces(vec![piece("Привіт.", "uk"), piece("Як справи?", "uk")]);
+        assert_eq!(same.text, "Привіт. Як справи?");
+        assert_eq!(same.language.as_deref(), Some("uk"));
+
+        // English dictation ending with a Ukrainian sentence: unknown, not
+        // the last piece's language.
+        let mixed = fold_pieces(vec![
+            piece("Hello there.", "en"),
+            piece("See you.", "en"),
+            piece("Дякую.", "uk"),
+        ]);
+        assert_eq!(mixed.text, "Hello there. See you. Дякую.");
+        assert_eq!(mixed.language, None);
+
+        // An empty piece has no say in the language.
+        let gap = fold_pieces(vec![
+            piece("Hello.", "en"),
+            (Vec::new(), "uk".to_string()),
+            piece("Bye.", "en"),
+        ]);
+        assert_eq!(gap.language.as_deref(), Some("en"));
+
+        // Nothing said: no language.
+        let empty = fold_pieces(vec![(Vec::new(), "uk".to_string())]);
+        assert_eq!(empty.text, "");
+        assert_eq!(empty.language, None);
     }
 
     #[test]
