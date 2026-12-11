@@ -25,6 +25,7 @@
 
 mod protocol;
 mod supervisor;
+#[cfg(feature = "tinyasr")]
 pub(crate) mod tiny;
 mod worker;
 

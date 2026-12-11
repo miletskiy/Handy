@@ -12,12 +12,13 @@
 //! A worker that will only use the CPU is started CPU-only, so it never
 //! registers a GPU backend. One rule decides: the spec it loads asks for
 //! [`Backend::Cpu`] (the user's choice, or a fallback after a GPU failure),
-//! the model is a tinyasr `.tzf` (CPU only, whatever the settings say), or
-//! the host must not use the GPU at all.
+//! the model is a tinyasr `.tzf` (with the `tinyasr` feature; CPU only,
+//! whatever the settings say), or the host must not use the GPU at all.
 
 use super::protocol::{
     encode_message, read_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
 };
+#[cfg(feature = "tinyasr")]
 use super::tiny::is_tinyasr_model;
 use super::worker::LOG_LINE_PREFIX;
 use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV, WORKER_FLAG};
@@ -127,12 +128,17 @@ impl LoadSpec {
     /// uses a GPU, so its worker registers no GPU backends and losing it
     /// never marks the GPU unavailable).
     fn cpu_only(&self) -> bool {
-        self.backend == Backend::Cpu || is_tinyasr_model(&self.path)
+        #[cfg(feature = "tinyasr")]
+        if is_tinyasr_model(&self.path) {
+            return true;
+        }
+        self.backend == Backend::Cpu
     }
 
     /// tinyasr runs on the CPU whatever device was chosen, so a pinned
     /// device is dropped: otherwise `pinned()` would stay true and a
     /// crash or hang would never be retried.
+    #[cfg(feature = "tinyasr")]
     fn without_tinyasr_pin(self) -> Self {
         if self.pinned() && is_tinyasr_model(&self.path) {
             warn!(
@@ -724,7 +730,9 @@ impl Owner {
 
     fn load(&mut self, spec: LoadSpec) -> Result<LoadedInfo, EngineError> {
         self.unload();
-        self.spec = Some(spec.without_tinyasr_pin());
+        #[cfg(feature = "tinyasr")]
+        let spec = spec.without_tinyasr_pin();
+        self.spec = Some(spec);
         let result = self.start();
         if result.is_err() {
             self.spec = None;
@@ -1536,6 +1544,7 @@ fn forward_worker_log(line: &str) {
 mod unit_tests {
     use super::*;
 
+    #[cfg(feature = "tinyasr")]
     #[test]
     fn tinyasr_specs_are_cpu_only_and_gguf_specs_unchanged() {
         let spec = |path: &str, backend, device| LoadSpec {
@@ -1552,6 +1561,7 @@ mod unit_tests {
         assert!(spec("/m/x.gguf", Backend::Cpu, DeviceSelector::Auto).cpu_only());
     }
 
+    #[cfg(feature = "tinyasr")]
     #[test]
     fn a_pinned_tinyasr_spec_is_unpinned() {
         let spec = |path: &str| LoadSpec {

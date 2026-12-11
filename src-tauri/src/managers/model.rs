@@ -1556,6 +1556,7 @@ impl ModelManager {
             // tinyasr `.tzf` models: no GGUF header to probe; their languages
             // are in the file name (`en-ru-uk.tzf`), and they need Silero VAD
             // in the same folder.
+            #[cfg(feature = "tinyasr")]
             if crate::engine_supervisor::tiny::is_tinyasr_model(&path) {
                 if let Some(info) = Self::tinyasr_model_info(&path, &filename) {
                     if !available_models.contains_key(&info.id) {
@@ -1687,6 +1688,7 @@ impl ModelManager {
     /// The menu entry for a tinyasr `.tzf` file, or None (with a warning)
     /// when it doesn't look like a whole tinyasr model (e.g. a copy still in
     /// progress), its name isn't UTF-8, or its Silero VAD file is missing.
+    #[cfg(feature = "tinyasr")]
     fn tinyasr_model_info(path: &Path, filename: &str) -> Option<ModelInfo> {
         if let Err(reason) = Self::check_tinyasr_file(path) {
             warn!("Skipping tinyasr model {}: {}", filename, reason);
@@ -1735,6 +1737,7 @@ impl ModelManager {
     /// Cheap checks that a `.tzf` file is a whole tinyasr model: the format
     /// magic at the start (first bytes only) and a plausible size. Real
     /// models are tens of megabytes; a copy in progress is often far less.
+    #[cfg(feature = "tinyasr")]
     fn check_tinyasr_file(path: &Path) -> Result<(), String> {
         const MAGIC: &[u8] = b"TZF";
         const MIN_SIZE: u64 = 1024 * 1024;
@@ -3213,12 +3216,14 @@ mod tests {
     }
 
     /// A file that passes the cheap `.tzf` checks (magic and minimum size).
+    #[cfg(feature = "tinyasr")]
     fn write_fake_tzf(path: &Path) {
         let mut bytes = b"TZF3".to_vec();
         bytes.resize(1024 * 1024, 0);
         fs::write(path, bytes).unwrap();
     }
 
+    #[cfg(feature = "tinyasr")]
     #[test]
     #[ignore = "needs TINYASR_MODEL"]
     fn real_tinyasr_model_passes_the_file_check() {
@@ -3226,6 +3231,7 @@ mod tests {
         assert_eq!(ModelManager::check_tinyasr_file(&path), Ok(()));
     }
 
+    #[cfg(feature = "tinyasr")]
     #[test]
     fn skips_empty_truncated_or_foreign_tzf_files() {
         let temp_dir = TempDir::new().unwrap();
@@ -3244,6 +3250,7 @@ mod tests {
         assert_eq!(ids, vec!["tinyasr-en-ru-uk".to_string()]);
     }
 
+    #[cfg(feature = "tinyasr")]
     #[test]
     fn discovers_tinyasr_model_with_its_vad() {
         let temp_dir = TempDir::new().unwrap();
@@ -3269,6 +3276,7 @@ mod tests {
         assert_eq!(models.len(), 1);
     }
 
+    #[cfg(feature = "tinyasr")]
     #[test]
     fn tinyasr_menu_languages_come_only_from_language_codes() {
         let temp_dir = TempDir::new().unwrap();
@@ -3291,6 +3299,7 @@ mod tests {
         assert!(!unnamed.supports_language_selection);
     }
 
+    #[cfg(feature = "tinyasr")]
     #[test]
     fn skips_tinyasr_model_without_vad() {
         let temp_dir = TempDir::new().unwrap();
@@ -3302,6 +3311,7 @@ mod tests {
         assert!(models.is_empty(), "{:?}", models.keys().collect::<Vec<_>>());
     }
 
+    #[cfg(feature = "tinyasr")]
     #[test]
     fn ignores_compressed_tinyasr_model() {
         let temp_dir = TempDir::new().unwrap();

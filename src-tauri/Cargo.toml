@@ -24,6 +24,12 @@ opt-level = 3
 name = "handy_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# tinyasr engine for `.tzf` models (en/ru/uk and more, CPU only). Off by
+# default: tinyasr is GPL-3.0-or-later, so a build with it enabled is
+# distributed under GPL-3.0-or-later as a whole.
+tinyasr = ["dep:tinyasr"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 serde_json = "1"
@@ -91,10 +97,11 @@ libc = "0.2"
 transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "serde",
 ] }
-# tinyasr (pure Rust, CPU): .tzf models run in the transcribe worker.
+# tinyasr (pure Rust, CPU): .tzf models run in the transcribe worker. Only
+# with the `tinyasr` feature (GPL-3.0-or-later; see [features]).
 tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "f23187c8fe49c6a6bb6ddf4ff887a8dfa25d9784", default-features = false, features = [
   "std",
-] }
+], optional = true }
 handy-keys = "0.3.5"
 ferrous-opencc = "0.2.3"
 clap = { version = "4", features = ["derive"] }

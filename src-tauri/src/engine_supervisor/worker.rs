@@ -8,6 +8,7 @@
 use super::protocol::{
     read_message, write_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
 };
+#[cfg(feature = "tinyasr")]
 use super::tiny::{
     is_tinyasr_model, tiny_loaded_info, tiny_transcript, transcript_language, TinyEngine,
 };
@@ -15,6 +16,7 @@ use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV};
 use log::{debug, error, warn, LevelFilter, Log, Metadata, Record};
 use std::fs::File;
 use std::io::{self, BufReader, Write};
+#[cfg(feature = "tinyasr")]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::mpsc;
@@ -28,9 +30,11 @@ use transcribe_cpp::{
 /// native output (e.g. a `GGML_ASSERT` message right before an abort).
 pub(super) const LOG_LINE_PREFIX: &str = "\u{1}";
 
-/// The loaded recognizer: a transcribe.cpp session, or tinyasr for `.tzf`.
+/// The loaded recognizer: a transcribe.cpp session, or (with the `tinyasr`
+/// feature) tinyasr for `.tzf`.
 enum Engine {
     Cpp(Session),
+    #[cfg(feature = "tinyasr")]
     Tiny(Box<TinyEngine>),
 }
 
@@ -128,6 +132,7 @@ pub fn run() -> i32 {
                 None => not_loaded(),
             },
             Request::StreamBegin { run, stream } => match session.as_mut() {
+                #[cfg(feature = "tinyasr")]
                 Some((Engine::Tiny(_), _)) => stream_begin_tiny(),
                 Some((Engine::Cpp(session), info)) => match session.stream(&run, &stream) {
                     Ok(stream) => {
@@ -286,11 +291,11 @@ fn load_engine(
     backend: Backend,
     device: DeviceSelector,
 ) -> Result<(Engine, LoadedInfo), String> {
+    #[cfg(feature = "tinyasr")]
     if is_tinyasr_model(path) {
-        load_tiny(path)
-    } else {
-        load(path, backend, device).map(|(s, info)| (Engine::Cpp(s), info))
+        return load_tiny(path);
     }
+    load(path, backend, device).map(|(s, info)| (Engine::Cpp(s), info))
 }
 
 /// One batch run on the loaded engine.
@@ -301,6 +306,7 @@ fn run_engine(
     options: &RunOptions,
 ) -> Response {
     match engine {
+        #[cfg(feature = "tinyasr")]
         Engine::Tiny(engine) => {
             if inject_fault("run", false) {
                 return injected_backend_error();
@@ -327,10 +333,12 @@ fn run_engine(
     }
 }
 
+#[cfg(feature = "tinyasr")]
 fn stream_begin_tiny() -> Response {
     Response::Error("tinyasr: streaming is not supported yet".to_string())
 }
 
+#[cfg(feature = "tinyasr")]
 /// Load a tinyasr `.tzf` model (CPU only; backend and device don't apply).
 fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
     inject_fault("load", false);
@@ -339,6 +347,7 @@ fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
     Ok((Engine::Tiny(Box::new(engine)), info))
 }
 
+#[cfg(feature = "tinyasr")]
 /// One tinyasr run. A panic mid-run may leave the engine in a broken state,
 /// so it is answered as a backend error: the parent drops this worker and
 /// the next dictation loads the model into a fresh one. The worker is
@@ -347,6 +356,7 @@ fn tiny_run(f: impl FnOnce() -> Response) -> Response {
     tiny_guard("run", || Ok(f())).unwrap_or_else(Response::BackendError)
 }
 
+#[cfg(feature = "tinyasr")]
 /// Run tinyasr code, turning a panic into an error message instead of
 /// killing the worker. A load panic stays a plain error (nothing was
 /// loaded, so the worker is clean); a run panic goes through [`tiny_run`].
@@ -601,7 +611,7 @@ fn take_stdout_for_protocol() -> io::Result<File> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tinyasr"))]
 mod tests {
     use super::*;
 
@@ -647,7 +657,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs TINYASR_MODEL"]
-    fn worker_runs_a_tzf_model_end_to_end() {
+    fn worker_engine_loads_and_runs_a_tzf_model() {
         let path = std::path::PathBuf::from(
             std::env::var("TINYASR_MODEL").expect("set TINYASR_MODEL to a .tzf"),
         );
