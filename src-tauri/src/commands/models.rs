@@ -2,7 +2,9 @@ use crate::managers::model::{ModelInfo, ModelManager, RetiredModel, LANGUAGE_DET
 use crate::managers::transcription::{ModelStateEvent, TranscriptionManager};
 use crate::notices::{self, NoticeSource};
 use crate::settings::{get_settings, write_settings, ModelUnloadTimeout};
-use log::{error, info};
+use log::error;
+#[cfg(feature = "tinyasr")]
+use log::info;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -29,7 +31,10 @@ pub async fn get_model_info(
 #[specta::specta]
 pub async fn rescan_local_models(
     model_manager: State<'_, Arc<ModelManager>>,
-    transcription_manager: State<'_, Arc<TranscriptionManager>>,
+    #[cfg_attr(not(feature = "tinyasr"), allow(unused_variables))] transcription_manager: State<
+        '_,
+        Arc<TranscriptionManager>,
+    >,
 ) -> Result<(), String> {
     let mm = model_manager.inner().clone();
     tokio::task::spawn_blocking(move || mm.rescan_local_models())
@@ -37,11 +42,14 @@ pub async fn rescan_local_models(
         .map_err(|e| format!("rescan task panicked: {e}"))?
         .map_err(|e| e.to_string())?;
 
-    // A rescan drops (or clears the selection of) a model whose files are
-    // gone or no longer usable; a copy still loaded must not keep
-    // transcribing under another model's name. A file job keeps it until
-    // it ends.
-    if let Some(loaded) = transcription_manager.get_current_model() {
+    // A rescan drops a tinyasr model whose .tzf or VAD is gone or no longer
+    // usable; a copy still loaded must not keep transcribing under another
+    // model's name. A file job keeps it until it ends.
+    #[cfg(feature = "tinyasr")]
+    if let Some(loaded) = transcription_manager
+        .get_current_model()
+        .filter(|id| id.starts_with("tinyasr/"))
+    {
         if !model_manager
             .get_model_info(&loaded)
             .is_some_and(|m| m.is_downloaded)
