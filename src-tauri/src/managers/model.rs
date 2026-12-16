@@ -1,6 +1,8 @@
 use super::model_capabilities::{
     CapabilityProbe, CapabilityProber, Compatibility, GgufHeaderProber,
 };
+#[cfg(feature = "tinyasr")]
+use crate::engine_supervisor::tiny;
 use crate::settings::{get_settings, write_settings};
 use anyhow::Result;
 use hf_hub::api::tokio::{ApiBuilder, CancellationToken, Progress};
@@ -1359,7 +1361,7 @@ impl ModelManager {
             // A tinyasr model is checked by the same rules as discovery, so
             // removing its VAD or replacing it with a bad file takes it away.
             #[cfg(feature = "tinyasr")]
-            if crate::engine_supervisor::tiny::is_tinyasr_model(&model_path) {
+            if tiny::is_tinyasr_model(&model_path) {
                 model.is_downloaded = model.is_downloaded
                     && Self::check_tinyasr_file(&model_path).is_ok()
                     && Self::tinyasr_vad_problem(&model_path).is_none();
@@ -1571,7 +1573,7 @@ impl ModelManager {
             // `.bin`, their languages are known once loaded. They need Silero
             // VAD in the same folder.
             #[cfg(feature = "tinyasr")]
-            if crate::engine_supervisor::tiny::is_tinyasr_model(&path) {
+            if tiny::is_tinyasr_model(&path) {
                 if let Some(info) = Self::tinyasr_model_info(&path, &filename) {
                     if !available_models.contains_key(&info.id) {
                         info!("Discovered tinyasr model: {} ({})", info.id, filename);
@@ -1795,8 +1797,8 @@ impl ModelManager {
     #[cfg(feature = "tinyasr")]
     fn tinyasr_vad_problem(model: &Path) -> Option<String> {
         const MIN_VAD_SIZE: u64 = 64 * 1024;
-        let vad = crate::engine_supervisor::tiny::vad_path_for(model);
-        let name = crate::engine_supervisor::tiny::VAD_FILE_NAME;
+        let vad = tiny::vad_path_for(model);
+        let name = tiny::VAD_FILE_NAME;
         match vad.metadata() {
             Ok(m) if !m.is_file() => Some(format!("{name} next to it is not a file")),
             Ok(m) if m.len() < MIN_VAD_SIZE => Some(format!(
