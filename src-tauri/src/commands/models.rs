@@ -31,11 +31,10 @@ pub async fn get_model_info(
 #[specta::specta]
 pub async fn rescan_local_models(
     model_manager: State<'_, Arc<ModelManager>>,
-    #[cfg_attr(not(feature = "tinyasr"), allow(unused_variables))] transcription_manager: State<
-        '_,
-        Arc<TranscriptionManager>,
-    >,
+    transcription_manager: State<'_, Arc<TranscriptionManager>>,
 ) -> Result<(), String> {
+    #[cfg(not(feature = "tinyasr"))]
+    let _ = &transcription_manager;
     let mm = model_manager.inner().clone();
     tokio::task::spawn_blocking(move || mm.rescan_local_models())
         .await
@@ -48,7 +47,7 @@ pub async fn rescan_local_models(
     #[cfg(feature = "tinyasr")]
     if let Some(loaded) = transcription_manager
         .get_current_model()
-        .filter(|id| id.starts_with("tinyasr/"))
+        .filter(|id| ModelManager::is_tinyasr_model_id(id))
     {
         if !model_manager
             .get_model_info(&loaded)

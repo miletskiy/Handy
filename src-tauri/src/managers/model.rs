@@ -1710,6 +1710,14 @@ impl ModelManager {
         format!("tinyasr/{filename}")
     }
 
+    /// Whether `id` has the shape of a tinyasr registry id: `tinyasr/` and
+    /// a file name (no further `/`, so not a Hugging Face cache id).
+    #[cfg(feature = "tinyasr")]
+    pub fn is_tinyasr_model_id(id: &str) -> bool {
+        id.strip_prefix("tinyasr/")
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    }
+
     /// The menu entry for a tinyasr `.tzf` file, or None (with a warning)
     /// when it doesn't look like a whole tinyasr model (e.g. a copy still in
     /// progress), its name isn't UTF-8, or its Silero VAD file is missing.
@@ -3350,6 +3358,19 @@ mod tests {
             assert!(!tiny.supports_streaming);
             // The VAD file is not a model of its own.
             assert_eq!(models.len(), 1);
+        }
+
+        #[test]
+        fn tinyasr_model_ids_are_told_apart_from_other_ids() {
+            assert!(ModelManager::is_tinyasr_model_id("tinyasr/en-ru-uk.tzf"));
+            assert!(ModelManager::is_tinyasr_model_id(
+                &ModelManager::tinyasr_model_id("x.tzf")
+            ));
+            // A Hugging Face cache id under an owner named `tinyasr`.
+            assert!(!ModelManager::is_tinyasr_model_id("tinyasr/repo/x.gguf"));
+            assert!(!ModelManager::is_tinyasr_model_id("tinyasr/"));
+            assert!(!ModelManager::is_tinyasr_model_id("tinyasr-en-ru-uk"));
+            assert!(!ModelManager::is_tinyasr_model_id("en-ru-uk.tzf"));
         }
 
         #[test]
