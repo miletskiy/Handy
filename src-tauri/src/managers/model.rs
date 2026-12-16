@@ -1356,12 +1356,13 @@ impl ModelManager {
             let partial_path = models_dir.join(format!("{}.partial", &model.filename));
 
             model.is_downloaded = model_path.exists();
-            // A tinyasr model is usable only with its VAD file: the same rule
-            // as discovery, so removing the VAD takes the model away too.
+            // A tinyasr model is checked by the same rules as discovery, so
+            // removing its VAD or replacing it with a bad file takes it away.
             #[cfg(feature = "tinyasr")]
             if crate::engine_supervisor::tiny::is_tinyasr_model(&model_path) {
-                model.is_downloaded =
-                    model.is_downloaded && Self::tinyasr_vad_problem(&model_path).is_none();
+                model.is_downloaded = model.is_downloaded
+                    && Self::check_tinyasr_file(&model_path).is_ok()
+                    && Self::tinyasr_vad_problem(&model_path).is_none();
             }
             model.is_downloading = false;
 
@@ -3435,6 +3436,32 @@ mod tests {
             write_fake_vad(dir);
             rescan(dir, &mut models);
             assert!(models[id].is_downloaded);
+        }
+
+        #[test]
+        fn rescan_drops_a_model_replaced_by_a_bad_file() {
+            let temp_dir = TempDir::new().unwrap();
+            let dir = temp_dir.path();
+            let id = "tinyasr/en-ru-uk.tzf";
+            let path = dir.join("en-ru-uk.tzf");
+            write_fake_vad(dir);
+            // Truncated, or a format this build can't read.
+            let mut future = b"TZF9".to_vec();
+            future.resize(1024 * 1024, 0);
+            for bad in [b"TZF3".to_vec(), future] {
+                write_fake_tzf(&path);
+                let mut models = HashMap::new();
+                rescan(dir, &mut models);
+                assert!(models[id].is_downloaded);
+
+                fs::write(&path, bad).unwrap();
+                rescan(dir, &mut models);
+                assert!(
+                    !models.contains_key(id),
+                    "{:?}",
+                    models.keys().collect::<Vec<_>>()
+                );
+            }
         }
     }
 
