@@ -115,6 +115,8 @@ This compiles a release binary and generates platform-specific bundles (deb, rpm
 
 `.gz` files are not detected, and a `.tzf` without `silero_vad.onnx` next to it is skipped.
 
+The tinyasr tests that need real files are ignored by default. From `src-tauri/`, build the worker first (`cargo build --features tinyasr`), then set `TINYASR_MODEL` (a `.tzf` with `silero_vad.onnx` next to it), `TINYASR_WAV` (a 16 kHz mono WAV with speech in one of the model's languages; used by the `tiny` tests), and, for the worker test in `supervisor.rs`, `HANDY_TEST_WAV` (the same kind of WAV), `HANDY_TEST_MODEL` (a GGUF model) and `HANDY_TRANSCRIBE_WORKER_EXE=target/debug/handy`, and run `cargo test --features tinyasr --lib -- --ignored --test-threads=1 tiny tzf`.
+
 ## Linux Install (from source)
 
 The raw binary (`src-tauri/target/release/handy`) cannot run standalone — it needs Tauri resource files (tray icons, sounds, VAD model) to be co-located at the expected path.
