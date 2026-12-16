@@ -98,8 +98,10 @@ transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "serde",
 ] }
 # tinyasr (pure Rust, CPU): .tzf models run in the transcribe worker. Only
-# with the `tinyasr` feature (GPL-3.0-or-later; see [features]).
-tinyasr = { version = "0.1.0", default-features = false, features = [
+# with the `tinyasr` feature (GPL-3.0-or-later; see [features]). Pinned: the
+# TZF versions in `check_tinyasr_file` and the model URLs in BUILD.md follow
+# this release.
+tinyasr = { version = "=0.1.0", default-features = false, features = [
   "std",
 ], optional = true }
 handy-keys = "0.3.5"
