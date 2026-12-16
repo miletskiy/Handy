@@ -141,23 +141,38 @@ pub fn tiny_transcript(text: String, language: Option<String>) -> Transcript {
 /// A model's language code as a BCP-47 tag, the form the rest of Handy
 /// (and the settings UI's `Intl` calls) expects. tinyasr files also use `_`
 /// and spelled-out or lower-case scripts (`sr_latn`, `uz_cyrillic`), which
-/// are not valid tags. Inference keeps the model's own codes.
+/// are not valid tags. A code that still isn't a valid tag (a subtag other
+/// than 2-8 ASCII letters or digits) falls back to its primary subtag.
+/// Inference keeps the model's own codes.
 fn language_tag(code: &str) -> String {
     let mut parts = code.split(['_', '-']);
-    let mut tag = parts.next().unwrap_or_default().to_ascii_lowercase();
+    let primary = parts.next().unwrap_or_default().to_ascii_lowercase();
+    let mut tag = primary.clone();
     for part in parts {
         let script = match part.to_ascii_lowercase().as_str() {
+            "arabic" => "Arab".to_string(),
             "cyrillic" => "Cyrl".to_string(),
+            "devanagari" => "Deva".to_string(),
             "latin" => "Latn".to_string(),
+            "simplified" => "Hans".to_string(),
+            "traditional" => "Hant".to_string(),
             p if p.len() == 4 && p.chars().all(|c| c.is_ascii_alphabetic()) => {
                 p[..1].to_ascii_uppercase() + &p[1..]
             }
             _ => part.to_string(),
         };
+        if !valid_subtag(&script) {
+            return primary;
+        }
         tag.push('-');
         tag.push_str(&script);
     }
     tag
+}
+
+/// A BCP-47 subtag: 2-8 ASCII letters or digits.
+fn valid_subtag(subtag: &str) -> bool {
+    (2..=8).contains(&subtag.len()) && subtag.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// The model's languages as BCP-47 tags, each once, in the model's order.
@@ -186,13 +201,20 @@ pub fn transcript_language(
 }
 
 /// `[language]` (the model's own code) when the model has it, by its code
-/// or its BCP-47 tag, case ignored; else `[]`, which lets tinyasr pick
-/// among all of the model's languages.
+/// or its BCP-47 tag, case ignored; failing that, by the setting's primary
+/// subtag (`zh-Hans` or `pt-BR` picks a model's `zh` or `pt`); else `[]`,
+/// which lets tinyasr pick among all of the model's languages.
 fn langs_for<'a>(model_langs: &'a [String], language: Option<&str>) -> Vec<&'a str> {
+    let find = |lang: &str| {
+        model_langs
+            .iter()
+            .find(|l| l.eq_ignore_ascii_case(lang) || language_tag(l).eq_ignore_ascii_case(lang))
+    };
     language
         .and_then(|lang| {
-            model_langs.iter().find(|l| {
-                l.eq_ignore_ascii_case(lang) || language_tag(l).eq_ignore_ascii_case(lang)
+            find(lang).or_else(|| {
+                let primary = lang.split(['_', '-']).next().unwrap_or_default();
+                (primary != lang).then(|| find(primary)).flatten()
             })
         })
         .map(|l| vec![l.as_str()])
@@ -271,6 +293,36 @@ mod tests {
         assert!(langs_for(&model, Some("de")).is_empty());
         assert!(langs_for(&model, Some("auto")).is_empty());
         assert!(langs_for(&model, None).is_empty());
+    }
+
+    #[test]
+    fn langs_for_falls_back_to_the_settings_primary_subtag() {
+        let model = real_codes(&["en", "zh", "pt"]);
+        assert_eq!(langs_for(&model, Some("zh-Hans")), vec!["zh"]);
+        assert_eq!(langs_for(&model, Some("pt-BR")), vec!["pt"]);
+        assert_eq!(langs_for(&model, Some("PT_br")), vec!["pt"]);
+        assert!(langs_for(&model, Some("de-DE")).is_empty());
+        // An exact match wins over the primary subtag.
+        let balkan = real_codes(&["sr", "sr_latn"]);
+        assert_eq!(langs_for(&balkan, Some("sr-Latn")), vec!["sr_latn"]);
+        assert_eq!(langs_for(&balkan, Some("sr-Cyrl")), vec!["sr"]);
+        assert_eq!(
+            transcript_language(None, &model, Some("zh-Hans")).as_deref(),
+            Some("zh")
+        );
+    }
+
+    #[test]
+    fn unknown_long_parts_fall_back_to_the_primary_subtag() {
+        assert_eq!(language_tag("uz_devanagari"), "uz-Deva");
+        assert_eq!(language_tag("ar_arabic"), "ar-Arab");
+        assert_eq!(language_tag("zh_simplified"), "zh-Hans");
+        assert_eq!(language_tag("zh_traditional"), "zh-Hant");
+        // Not a valid subtag: too long, too short, or not alphanumeric.
+        assert_eq!(language_tag("uz_somethinglong"), "uz");
+        assert_eq!(language_tag("uz_x"), "uz");
+        assert_eq!(language_tag("uz_lat.n"), "uz");
+        assert_eq!(language_tag("UZ_Latn_somethinglong"), "uz");
     }
 
     /// Language codes read from real tinyasr 0.1.0 model files.
