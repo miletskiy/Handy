@@ -106,7 +106,7 @@ pub fn tiny_loaded_info(path: &Path, langs: Vec<String>) -> LoadedInfo {
         on_gpu: false,
         capabilities: Capabilities {
             native_sample_rate: tinyasr::SAMPLE_RATE as i32,
-            languages: langs,
+            languages: language_tags(&langs),
             translate_target_languages: Vec::new(),
             max_timestamp_kind: TimestampKind::None,
             supports_language_detect: true,
@@ -132,26 +132,63 @@ pub fn tiny_transcript(text: String, language: Option<String>) -> Transcript {
     }
 }
 
-/// The language to report for a transcript: the recognized one, else the
-/// setting when the model has that language (so never `auto` or a language
-/// the model can't speak), else None.
+/// A model's language code as a BCP-47 tag, the form the rest of Handy
+/// (and the settings UI's `Intl` calls) expects. tinyasr files also use `_`
+/// and spelled-out or lower-case scripts (`sr_latn`, `uz_cyrillic`), which
+/// are not valid tags. Inference keeps the model's own codes.
+fn language_tag(code: &str) -> String {
+    let mut parts = code.split(['_', '-']);
+    let mut tag = parts.next().unwrap_or_default().to_ascii_lowercase();
+    for part in parts {
+        let script = match part.to_ascii_lowercase().as_str() {
+            "cyrillic" => "Cyrl".to_string(),
+            "latin" => "Latn".to_string(),
+            p if p.len() == 4 && p.chars().all(|c| c.is_ascii_alphabetic()) => {
+                p[..1].to_ascii_uppercase() + &p[1..]
+            }
+            _ => part.to_string(),
+        };
+        tag.push('-');
+        tag.push_str(&script);
+    }
+    tag
+}
+
+/// The model's languages as BCP-47 tags, each once, in the model's order.
+fn language_tags(codes: &[String]) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in codes.iter().map(|c| language_tag(c)) {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    tags
+}
+
+/// The language to report for a transcript, as a BCP-47 tag: the
+/// recognized one, else the setting when the model has that language (so
+/// never `auto` or a language the model can't speak), else None.
 pub fn transcript_language(
     detected: Option<String>,
     model_langs: &[String],
     setting: Option<&str>,
 ) -> Option<String> {
-    detected.or_else(|| {
-        langs_for(model_langs, setting)
-            .first()
-            .map(|l| l.to_string())
-    })
+    detected
+        .as_deref()
+        .or_else(|| langs_for(model_langs, setting).first().copied())
+        .map(language_tag)
 }
 
-/// `[language]` when the model has it (case ignored), else `[]`, which lets
-/// tinyasr pick among all of the model's languages.
+/// `[language]` (the model's own code) when the model has it, by its code
+/// or its BCP-47 tag, case ignored; else `[]`, which lets tinyasr pick
+/// among all of the model's languages.
 fn langs_for<'a>(model_langs: &'a [String], language: Option<&str>) -> Vec<&'a str> {
     language
-        .and_then(|lang| model_langs.iter().find(|l| l.eq_ignore_ascii_case(lang)))
+        .and_then(|lang| {
+            model_langs.iter().find(|l| {
+                l.eq_ignore_ascii_case(lang) || language_tag(l).eq_ignore_ascii_case(lang)
+            })
+        })
         .map(|l| vec![l.as_str()])
         .unwrap_or_default()
 }
@@ -225,6 +262,59 @@ mod tests {
         assert!(langs_for(&model, Some("de")).is_empty());
         assert!(langs_for(&model, Some("auto")).is_empty());
         assert!(langs_for(&model, None).is_empty());
+    }
+
+    /// Language codes read from real tinyasr 0.1.0 model files.
+    fn real_codes(codes: &[&str]) -> Vec<String> {
+        codes.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn real_model_codes_become_valid_language_tags() {
+        // bg-sr-hr-bs-sl-mk.tzf
+        let balkan = real_codes(&["bg", "sr", "sr_latn", "hr", "bs", "sl", "mk"]);
+        assert_eq!(
+            language_tags(&balkan),
+            vec!["bg", "sr", "sr-Latn", "hr", "bs", "sl", "mk"]
+        );
+        // uz.tzf
+        let uz = real_codes(&["en", "uz-Latn", "uz-Latin-Russian", "uz-Cyrl"]);
+        assert_eq!(
+            language_tags(&uz),
+            vec!["en", "uz-Latn", "uz-Latn-Russian", "uz-Cyrl"]
+        );
+        // The crate's documented example, and duplicates after normalizing.
+        assert_eq!(language_tag("uz_cyrillic"), "uz-Cyrl");
+        assert_eq!(
+            language_tags(&real_codes(&["sr_latn", "sr-Latn", "SR_LATN"])),
+            vec!["sr-Latn"]
+        );
+        // No tag keeps an underscore (`Intl` throws a RangeError on one).
+        for tag in language_tags(&balkan).iter().chain(&language_tags(&uz)) {
+            assert!(!tag.contains('_'), "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_language_tag_selects_the_models_own_code() {
+        let balkan = real_codes(&["bg", "sr", "sr_latn", "hr", "bs", "sl", "mk"]);
+        assert_eq!(langs_for(&balkan, Some("sr-Latn")), vec!["sr_latn"]);
+        assert_eq!(langs_for(&balkan, Some("sr_latn")), vec!["sr_latn"]);
+        assert_eq!(langs_for(&balkan, Some("sr")), vec!["sr"]);
+        let uz = real_codes(&["en", "uz-Latn", "uz-Latin-Russian", "uz-Cyrl"]);
+        assert_eq!(
+            langs_for(&uz, Some("uz-Latn-Russian")),
+            vec!["uz-Latin-Russian"]
+        );
+        // The transcript reports the tag, not the file's code.
+        assert_eq!(
+            transcript_language(Some("sr_latn".to_string()), &balkan, None).as_deref(),
+            Some("sr-Latn")
+        );
+        assert_eq!(
+            transcript_language(None, &balkan, Some("sr-Latn")).as_deref(),
+            Some("sr-Latn")
+        );
     }
 
     #[test]
