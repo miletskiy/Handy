@@ -99,6 +99,22 @@ bun run tauri build
 
 This compiles a release binary and generates platform-specific bundles (deb, rpm, AppImage on Linux; dmg on macOS; msi on Windows).
 
+## Optional: tinyasr Models
+
+[tinyasr](https://github.com/dkaraush/tinyasr) is a pure-Rust, CPU-only recognizer (e.g. English/Russian/Ukrainian in one model). It is not part of the default build or of released Handy builds: the `tinyasr` feature is for building Handy for yourself.
+
+**Licence:** tinyasr is GPL-3.0-or-later, so a build with the feature is covered by GPL-3.0-or-later as a whole (Handy's own code stays MIT). The bundle metadata in `tauri.conf.json` still says MIT; if you distribute such a build, you must ship the GPL-3.0 licence text with it, offer the corresponding source, and correct that metadata.
+
+1. Build with the feature: `bun run tauri build --features tinyasr` (or `bun run tauri dev --features tinyasr`)
+2. Download a model and the Silero VAD from the tinyasr commit of the 0.1.0 release that `src-tauri/Cargo.toml` pins:
+   - `https://raw.githubusercontent.com/dkaraush/tinyasr/fe093cb214523821999dc66caca0a5ba0d87c07e/models/en-ru-uk.tzf.gz` (other `<langs>.tzf.gz` files are in the same folder)
+   - `https://raw.githubusercontent.com/dkaraush/tinyasr/fe093cb214523821999dc66caca0a5ba0d87c07e/models/silero_vad.onnx.gz`
+3. Decompress **both** files (`gunzip en-ru-uk.tzf.gz silero_vad.onnx.gz`)
+4. Put `<langs>.tzf` and `silero_vad.onnx` together in the `models` folder of the App Data Directory shown in Settings → About (macOS: `~/Library/Application Support/com.pais.handy/models/`, Windows: `%APPDATA%\com.pais.handy\models\`, Linux: `~/.local/share/com.pais.handy/models/`). Copy under a temporary name and rename when the copy is done.
+5. Click **Rescan** on the Models settings page (or restart Handy); the model appears as "tinyasr (en-ru-uk)", and its languages show once it has been loaded
+
+`.gz` files are not detected, and a `.tzf` without `silero_vad.onnx` next to it is skipped.
+
 ## Linux Install (from source)
 
 The raw binary (`src-tauri/target/release/handy`) cannot run standalone — it needs Tauri resource files (tray icons, sounds, VAD model) to be co-located at the expected path.
