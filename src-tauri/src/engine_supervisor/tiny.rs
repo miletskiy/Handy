@@ -79,6 +79,12 @@ impl TinyEngine {
     pub fn transcribe(&self, pcm: &[f32], language: Option<&str>) -> TinyText {
         let model_langs = self.langs();
         let langs = langs_for(&model_langs, language);
+        if let Some(lang) = language.filter(|l| langs.is_empty() && *l != "auto") {
+            log::warn!(
+                "tinyasr: the model has no language '{lang}' ({}); recognizing in all of them",
+                model_langs.join(", ")
+            );
+        }
         let mut run = tinyasr::Transcription::new(&self.models, pcm, &langs, tinyasr::DEFAULT_BEAM);
         // `lang()` right after a piece is that piece's language (Handy binds
         // no tinypar model, so there is no lookahead past it).
