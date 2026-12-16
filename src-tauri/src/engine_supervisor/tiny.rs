@@ -193,13 +193,14 @@ fn langs_for<'a>(model_langs: &'a [String], language: Option<&str>) -> Vec<&'a s
         .unwrap_or_default()
 }
 
-/// The text of a pass from its pieces and their languages. Words are
-/// joined by spaces (none before a `join` word), pieces always by a space:
-/// a `join` word only glues within its own piece. The language is reported
-/// only when every piece with words agrees (as Handy does across chunks);
-/// mixed languages, or nothing said, leave it None.
+/// The text of a pass from its pieces and their languages. Within a piece
+/// words are joined by spaces (none before a `join` word); pieces are
+/// joined as Handy joins chunks (no space next to unspaced script such as
+/// Chinese). The language is reported only when every piece with words
+/// agrees (as Handy does across chunks); mixed languages, or nothing said,
+/// leave it None.
 fn fold_pieces(pieces: impl IntoIterator<Item = (Vec<tinyasr::Word>, String)>) -> TinyText {
-    let mut text = String::new();
+    let mut texts: Vec<String> = Vec::new();
     let mut language: Option<String> = None;
     let mut mixed = false;
     for (piece, lang) in pieces {
@@ -211,14 +212,16 @@ fn fold_pieces(pieces: impl IntoIterator<Item = (Vec<tinyasr::Word>, String)>) -
             Some(first) if *first != lang => mixed = true,
             Some(_) => {}
         }
+        let mut text = String::new();
         for (i, word) in piece.into_iter().enumerate() {
-            if !text.is_empty() && (i == 0 || !word.join) {
+            if i > 0 && !word.join {
                 text.push(' ');
             }
             text.push_str(&word.text);
         }
+        texts.push(text);
     }
-    let text = text.trim().to_string();
+    let text = crate::audio_toolkit::chunking::join_transcripts(&texts);
     let language = language.filter(|_| !mixed && !text.is_empty());
     TinyText { text, language }
 }
@@ -393,6 +396,14 @@ mod tests {
         let empty = fold_pieces(vec![(Vec::new(), "uk".to_string())]);
         assert_eq!(empty.text, "");
         assert_eq!(empty.language, None);
+    }
+
+    #[test]
+    fn join_pieces_adds_no_space_next_to_unspaced_script() {
+        let zh = join_pieces(vec![vec![w("你好。", false)], vec![w("世界。", false)]]);
+        assert_eq!(zh, "你好。世界。");
+        let uk = join_pieces(vec![vec![w("Привіт.", false)], vec![w("Світ.", false)]]);
+        assert_eq!(uk, "Привіт. Світ.");
     }
 
     #[test]
