@@ -11,9 +11,9 @@
 //!
 //! A worker that will only use the CPU is started CPU-only, so it never
 //! registers a GPU backend. One rule decides: the spec it loads asks for
-//! [`Backend::Cpu`] (the user's choice, or a fallback after a GPU failure),
-//! the model is a tinyasr `.tzf` (with the `tinyasr` feature; CPU only,
-//! whatever the settings say), or the host must not use the GPU at all.
+//! [`Backend::Cpu`] (the user's choice, a tinyasr `.tzf` model with the
+//! `tinyasr` feature, or a fallback after a GPU failure), or the host must
+//! not use the GPU at all.
 
 use super::protocol::{
     encode_message, read_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
@@ -124,33 +124,21 @@ impl LoadSpec {
         matches!(self.device, DeviceSelector::Index(_))
     }
 
-    /// CPU-only: the CPU backend setting, or a tinyasr model (which never
-    /// uses a GPU, so its worker registers no GPU backends and losing it
-    /// never marks the GPU unavailable).
     fn cpu_only(&self) -> bool {
-        #[cfg(feature = "tinyasr")]
-        if is_tinyasr_model(&self.path) {
-            return true;
-        }
         self.backend == Backend::Cpu
     }
 
-    /// tinyasr runs on the CPU whatever device was chosen, so a pinned
-    /// device is dropped: otherwise `pinned()` would stay true and a
-    /// crash or hang would never be retried.
+    /// A tinyasr model runs on the CPU whatever the settings say: its spec
+    /// becomes a CPU one, so its worker registers no GPU backends, losing it
+    /// never marks the GPU unavailable, and a chosen device no longer pins
+    /// it (a crash then gets the usual one retry).
     #[cfg(feature = "tinyasr")]
-    fn without_tinyasr_pin(self) -> Self {
-        if self.pinned() && is_tinyasr_model(&self.path) {
-            warn!(
-                "Ignoring the chosen device for tinyasr model '{}': tinyasr runs on CPU only",
-                self.path.display()
-            );
-            return Self {
-                device: DeviceSelector::Auto,
-                ..self
-            };
+    fn tinyasr_on_cpu(self) -> Self {
+        if is_tinyasr_model(&self.path) {
+            self.cpu()
+        } else {
+            self
         }
-        self
     }
 
     fn cpu(&self) -> Self {
@@ -731,7 +719,7 @@ impl Owner {
     fn load(&mut self, spec: LoadSpec) -> Result<LoadedInfo, EngineError> {
         self.unload();
         #[cfg(feature = "tinyasr")]
-        let spec = spec.without_tinyasr_pin();
+        let spec = spec.tinyasr_on_cpu();
         self.spec = Some(spec);
         let result = self.start();
         if result.is_err() {
@@ -1546,37 +1534,27 @@ mod unit_tests {
 
     #[cfg(feature = "tinyasr")]
     #[test]
-    fn tinyasr_specs_are_cpu_only_and_gguf_specs_unchanged() {
-        let spec = |path: &str, backend, device| LoadSpec {
-            path: PathBuf::from(path),
-            backend,
-            device,
+    fn tinyasr_specs_go_to_the_cpu_and_gguf_specs_are_unchanged() {
+        let spec = |path: &str| {
+            LoadSpec {
+                path: PathBuf::from(path),
+                backend: Backend::Auto,
+                device: DeviceSelector::Index(1),
+            }
+            .tinyasr_on_cpu()
         };
-        // tinyasr never touches a GPU, whatever the setting says.
-        assert!(spec("/m/en-ru-uk.tzf", Backend::Auto, DeviceSelector::Auto).cpu_only());
-        assert!(spec("/m/x.TZF", Backend::Auto, DeviceSelector::Index(1)).cpu_only());
-        // transcribe.cpp models follow the backend setting as before.
-        assert!(!spec("/m/x.gguf", Backend::Auto, DeviceSelector::Auto).cpu_only());
-        assert!(!spec("/m/x.tzf.gz", Backend::Auto, DeviceSelector::Auto).cpu_only());
-        assert!(spec("/m/x.gguf", Backend::Cpu, DeviceSelector::Auto).cpu_only());
-    }
-
-    #[cfg(feature = "tinyasr")]
-    #[test]
-    fn a_pinned_tinyasr_spec_is_unpinned() {
-        let spec = |path: &str| LoadSpec {
-            path: PathBuf::from(path),
-            backend: Backend::Auto,
-            device: DeviceSelector::Index(1),
-        };
-        // tinyasr ignores the chosen device, so its failures get the usual
-        // retry instead of the pinned "report, don't hide" path.
-        let tiny = spec("/m/en-ru-uk.tzf").without_tinyasr_pin();
-        assert!(!tiny.pinned());
-        assert!(matches!(tiny.device, DeviceSelector::Auto));
-        // A transcribe.cpp model keeps its chosen device.
-        let gguf = spec("/m/x.gguf").without_tinyasr_pin();
-        assert!(matches!(gguf.device, DeviceSelector::Index(1)));
+        // tinyasr never touches a GPU, and a chosen device doesn't pin it.
+        for path in ["/m/en-ru-uk.tzf", "/m/x.TZF"] {
+            let tiny = spec(path);
+            assert!(tiny.cpu_only(), "{path}");
+            assert!(!tiny.pinned(), "{path}");
+        }
+        // transcribe.cpp models keep their backend and device.
+        for path in ["/m/x.gguf", "/m/x.tzf.gz"] {
+            let other = spec(path);
+            assert!(!other.cpu_only(), "{path}");
+            assert!(other.pinned(), "{path}");
+        }
     }
 
     #[test]
@@ -1934,12 +1912,14 @@ mod tests {
             "the injected backend error fails this dictation"
         );
         assert!(!engine.shared.gpu_unavailable());
+        assert_eq!(worker_count(), 0, "the failed worker is dropped");
         let transcript = engine
             .transcribe(pcm.clone(), RunOptions::default())
             .unwrap();
         println!("tinyasr after a backend error: {}", transcript.text);
         assert!(!transcript.text.is_empty());
         assert_eq!(engine.loaded().unwrap().arch, "tinyasr");
+        assert_eq!(worker_count(), 1, "a fresh worker ran the dictation");
         set_fault(None, false);
 
         let info = engine.load(spec()).unwrap();
