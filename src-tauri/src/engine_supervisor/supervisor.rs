@@ -135,6 +135,12 @@ impl LoadSpec {
     #[cfg(feature = "tinyasr")]
     fn tinyasr_on_cpu(self) -> Self {
         if is_tinyasr_model(&self.path) {
+            if self.pinned() {
+                info!(
+                    "Ignoring the chosen device for tinyasr model '{}': tinyasr runs on CPU only",
+                    self.path.display()
+                );
+            }
             self.cpu()
         } else {
             self
