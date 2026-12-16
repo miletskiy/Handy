@@ -419,9 +419,9 @@ Handy can auto-discover custom Whisper GGML models placed in the `models` direct
 **How to use:**
 
 1. Build Handy with the feature: `bun run tauri build --features tinyasr` (or `bun run tauri dev --features tinyasr`)
-2. Download a model and the Silero VAD from the tinyasr revision pinned in `src-tauri/Cargo.toml`:
-   - `https://raw.githubusercontent.com/dkaraush/tinyasr/f23187c8fe49c6a6bb6ddf4ff887a8dfa25d9784/models/en-ru-uk.tzf.gz` (other `<langs>.tzf.gz` files are in the same folder)
-   - `https://raw.githubusercontent.com/dkaraush/tinyasr/f23187c8fe49c6a6bb6ddf4ff887a8dfa25d9784/models/silero_vad.onnx.gz`
+2. Download a model and the Silero VAD from the tinyasr commit of the 0.1.0 release that `src-tauri/Cargo.toml` depends on:
+   - `https://raw.githubusercontent.com/dkaraush/tinyasr/fe093cb214523821999dc66caca0a5ba0d87c07e/models/en-ru-uk.tzf.gz` (other `<langs>.tzf.gz` files are in the same folder)
+   - `https://raw.githubusercontent.com/dkaraush/tinyasr/fe093cb214523821999dc66caca0a5ba0d87c07e/models/silero_vad.onnx.gz`
 3. Decompress **both** files (`gunzip en-ru-uk.tzf.gz silero_vad.onnx.gz`)
 4. Place `<langs>.tzf` (e.g. `en-ru-uk.tzf`) and `silero_vad.onnx` together in your `models` directory (see paths above). Copy under a temporary name and rename when the copy is done.
 5. Click **Rescan** on the Models settings page (or restart Handy); the model appears as "tinyasr (en-ru-uk)"
