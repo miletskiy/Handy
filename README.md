@@ -429,7 +429,7 @@ Handy can auto-discover custom Whisper GGML models placed in the `models` direct
 **Important:**
 
 - The `.gz` files are not detected; a `.tzf` without `silero_vad.onnx` next to it is skipped
-- Languages are read from the filename, so keep the language codes in it
+- The model's languages show up once it has been loaded
 - tinyasr is GPL-3.0-or-later: a Handy build with the `tinyasr` feature is distributed under GPL-3.0-or-later as a whole. Whoever distributes such a build must ship the GPL-3.0 licence text with it and offer the corresponding source; Handy's own code stays MIT.
 
 ### Linux Startup Crashes or Instability

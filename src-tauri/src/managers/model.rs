@@ -877,18 +877,6 @@ pub struct ModelManager {
     detector_download: tokio::sync::Mutex<()>,
 }
 
-/// Whisper supported languages (99 languages from tokenizer); also the
-/// language codes Handy recognizes in a tinyasr model's file name.
-pub(crate) const WHISPER_LANGUAGES: &[&str] = &[
-    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it",
-    "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur",
-    "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr", "az", "sl", "kn",
-    "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si",
-    "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
-    "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln",
-    "ha", "ba", "jw", "su", "yue",
-];
-
 impl ModelManager {
     pub fn new(app_handle: &AppHandle) -> Result<Self> {
         // Create models directory in app data
@@ -902,11 +890,20 @@ impl ModelManager {
 
         let mut available_models = HashMap::new();
 
-        let whisper_languages: Vec<String> = WHISPER_LANGUAGES
-            .iter()
-            .copied()
-            .map(String::from)
-            .collect();
+        // Whisper supported languages (99 languages from tokenizer)
+        let whisper_languages: Vec<String> = vec![
+            "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar",
+            "sv", "it", "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu",
+            "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa",
+            "lv", "bn", "sr", "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne", "mn",
+            "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc",
+            "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn",
+            "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw",
+            "su", "yue",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
 
         available_models.insert(
             "small".to_string(),
@@ -1569,9 +1566,9 @@ impl ModelManager {
                 continue;
             }
 
-            // tinyasr `.tzf` models: no GGUF header to probe; their languages
-            // are in the file name (`en-ru-uk.tzf`), and they need Silero VAD
-            // in the same folder.
+            // tinyasr `.tzf` models: no GGUF header to probe, so, like a legacy
+            // `.bin`, their languages are known once loaded. They need Silero
+            // VAD in the same folder.
             #[cfg(feature = "tinyasr")]
             if crate::engine_supervisor::tiny::is_tinyasr_model(&path) {
                 if let Some(info) = Self::tinyasr_model_info(&path, &filename) {
@@ -1731,7 +1728,6 @@ impl ModelManager {
             .metadata()
             .map(|m| m.len() / (1024 * 1024))
             .unwrap_or(0);
-        let langs = crate::engine_supervisor::tiny::langs_from_file_stem(stem, WHISPER_LANGUAGES);
         Some(ModelInfo {
             id: Self::tinyasr_model_id(filename),
             name: format!("tinyasr ({stem})"),
@@ -1746,10 +1742,8 @@ impl ModelManager {
             speed_score: 0.0,
             supports_translation: false,
             is_recommended: false,
-            // Same rule as `set_runtime_capabilities`: a picker only when
-            // there is more than one language to pick from.
-            supports_language_selection: langs.len() > 1,
-            supported_languages: langs,
+            supported_languages: Vec::new(),
+            supports_language_selection: false,
             is_custom: true,
             supports_streaming: false,
             supports_language_detection: true,
@@ -3346,8 +3340,9 @@ mod tests {
             assert_eq!(tiny.filename, "en-ru-uk.tzf");
             assert!(matches!(tiny.source, ModelSource::Local));
             assert!(tiny.is_downloaded);
-            assert_eq!(tiny.supported_languages, vec!["en", "ru", "uk"]);
-            assert!(tiny.supports_language_selection);
+            // Languages come from the model once it loads.
+            assert!(tiny.supported_languages.is_empty());
+            assert!(!tiny.supports_language_selection);
             assert!(!tiny.supports_translation);
             assert!(!tiny.supports_streaming);
             // The VAD file is not a model of its own.
@@ -3375,33 +3370,6 @@ mod tests {
             assert_eq!(models["tinyasr-en-ru-uk"].filename, "tinyasr-en-ru-uk.gguf");
             assert_eq!(models["en-ru-uk.tzf"].filename, "en-ru-uk.tzf.gguf");
             assert_eq!(models["tinyasr/en-ru-uk.tzf"].filename, "en-ru-uk.tzf");
-        }
-
-        #[test]
-        fn tinyasr_menu_languages_come_only_from_language_codes() {
-            let temp_dir = TempDir::new().unwrap();
-            write_fake_tzf(&temp_dir.path().join("EN-RU-UK.tzf"));
-            write_fake_tzf(&temp_dir.path().join("tinyasr-v9.tzf"));
-            write_fake_tzf(&temp_dir.path().join("ko.tzf"));
-            write_fake_vad(temp_dir.path());
-
-            let models = discover(temp_dir.path());
-            let upper = models
-                .get("tinyasr/EN-RU-UK.tzf")
-                .expect("upper-case file listed");
-            assert_eq!(upper.supported_languages, vec!["en", "ru", "uk"]);
-            let unnamed = models
-                .get("tinyasr/tinyasr-v9.tzf")
-                .expect("unnamed file listed");
-            assert!(unnamed.supported_languages.is_empty());
-            // No languages to pick from, so no language picker.
-            assert!(!unnamed.supports_language_selection);
-            // One language: nothing to pick either.
-            let single = models
-                .get("tinyasr/ko.tzf")
-                .expect("single-language file listed");
-            assert_eq!(single.supported_languages, vec!["ko"]);
-            assert!(!single.supports_language_selection);
         }
 
         #[test]

@@ -132,46 +132,6 @@ pub fn tiny_transcript(text: String, language: Option<String>) -> Transcript {
     }
 }
 
-/// Script names that may follow a language code (`uz_cyrillic`).
-const SCRIPTS: &[&str] = &[
-    "cyrillic",
-    "latin",
-    "arabic",
-    "devanagari",
-    "cyrl",
-    "latn",
-    "arab",
-    "deva",
-    "hans",
-    "hant",
-];
-
-/// Language codes in a model file name (`en-ru-uk`, `en_ru_uk.q8`,
-/// `uz_cyrillic`), lower-cased, each once, in file-name order. Parts split
-/// on `-`, `_` and `.`; only codes in `known` count (so `big`, `asr` or the
-/// `US` of `en-US` don't), and a script name joins the code before it.
-pub fn langs_from_file_stem(stem: &str, known: &[&str]) -> Vec<String> {
-    let mut langs: Vec<String> = Vec::new();
-    for part in stem.split(['-', '.']) {
-        let words: Vec<String> = part.split('_').map(str::to_ascii_lowercase).collect();
-        let mut i = 0;
-        while i < words.len() {
-            if known.contains(&words[i].as_str()) {
-                let mut code = words[i].clone();
-                if let Some(script) = words.get(i + 1).filter(|w| SCRIPTS.contains(&w.as_str())) {
-                    code = format!("{code}_{script}");
-                    i += 1;
-                }
-                if !langs.contains(&code) {
-                    langs.push(code);
-                }
-            }
-            i += 1;
-        }
-    }
-    langs
-}
-
 /// The language to report for a transcript: the recognized one, else the
 /// setting when the model has that language (so never `auto` or a language
 /// the model can't speak), else None.
@@ -255,33 +215,6 @@ mod tests {
             vad_path_for(Path::new("/m/en-ru-uk.tzf")),
             PathBuf::from("/m/silero_vad.onnx")
         );
-    }
-
-    #[test]
-    fn langs_from_file_stem_keeps_only_language_codes() {
-        let langs = |stem| langs_from_file_stem(stem, crate::managers::model::WHISPER_LANGUAGES);
-        assert_eq!(langs("en-ru-uk"), vec!["en", "ru", "uk"]);
-        assert_eq!(langs("EN-RU-UK"), vec!["en", "ru", "uk"]);
-        assert_eq!(langs("uz_cyrillic"), vec!["uz_cyrillic"]);
-        assert!(langs("tinyasr-v9").is_empty());
-        assert!(langs("model").is_empty());
-    }
-
-    #[test]
-    fn langs_from_file_stem_splits_and_filters_sensibly() {
-        let langs = |stem| langs_from_file_stem(stem, crate::managers::model::WHISPER_LANGUAGES);
-        // Words that look like 3-letter codes are not languages.
-        assert_eq!(langs("big-en-ru-new-asr"), vec!["en", "ru"]);
-        // A region is not a second language.
-        assert_eq!(langs("en-US"), vec!["en"]);
-        // Underscores and dots separate codes too.
-        assert_eq!(langs("en_ru_uk"), vec!["en", "ru", "uk"]);
-        assert_eq!(langs("en-ru-uk.q8"), vec!["en", "ru", "uk"]);
-        assert_eq!(langs("uz_cyrillic-en"), vec!["uz_cyrillic", "en"]);
-        // Only a script name joins the code before it.
-        assert_eq!(langs("en_ru_uk_base"), vec!["en", "ru", "uk"]);
-        // Each language once.
-        assert_eq!(langs("en-EN-ru-en"), vec!["en", "ru"]);
     }
 
     #[test]
