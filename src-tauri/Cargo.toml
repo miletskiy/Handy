@@ -10,6 +10,11 @@ default-run = "handy"
 [profile.dev]
 incremental = true # Compile your binary in smaller steps.
 
+# tinyasr's kernels are ~60x slower unoptimized; dev builds would be unusable.
+# Dev profile only: release builds are optimized anyway.
+[profile.dev.package.tinyasr]
+opt-level = 3
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
@@ -18,6 +23,12 @@ incremental = true # Compile your binary in smaller steps.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "handy_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# tinyasr engine for `.tzf` models (en/ru/uk and more, CPU only). Off by
+# default: tinyasr is GPL-3.0-or-later, so a build with it enabled is
+# distributed under GPL-3.0-or-later as a whole.
+tinyasr = ["dep:tinyasr"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -86,6 +97,13 @@ libc = "0.2"
 transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "serde",
 ] }
+# tinyasr (pure Rust, CPU): .tzf models run in the transcribe worker. Only
+# with the `tinyasr` feature (GPL-3.0-or-later; see [features]). Pinned: the
+# TZF versions in `check_tinyasr_file` and the model URLs in BUILD.md follow
+# this release.
+tinyasr = { version = "=0.1.0", default-features = false, features = [
+  "std",
+], optional = true }
 handy-keys = "0.3.5"
 ferrous-opencc = "0.2.3"
 clap = { version = "4", features = ["derive"] }

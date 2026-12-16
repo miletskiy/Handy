@@ -412,6 +412,10 @@ Handy can auto-discover custom Whisper GGML models placed in the `models` direct
 - The model must be a valid Whisper GGML format (`.bin` file)
 - Model name is derived from the filename (e.g., `my-custom-model.bin` → "My Custom Model")
 
+### tinyasr Models (Optional Build Feature)
+
+A build with the optional `tinyasr` feature can also run [tinyasr](https://github.com/dkaraush/tinyasr) `.tzf` models (CPU only, GPL-3.0-or-later). It is for building Handy yourself; see [BUILD.md](BUILD.md#optional-tinyasr-models).
+
 ### Linux Startup Crashes or Instability
 
 If Handy fails to start reliably on Linux — for example, it crashes shortly after launch, never shows its window, or reports a Wayland protocol error — try the steps below in order.

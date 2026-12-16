@@ -11,12 +11,15 @@
 //!
 //! A worker that will only use the CPU is started CPU-only, so it never
 //! registers a GPU backend. One rule decides: the spec it loads asks for
-//! [`Backend::Cpu`] (the user's choice, or a fallback after a GPU failure),
-//! or the host must not use the GPU at all.
+//! [`Backend::Cpu`] (the user's choice, a tinyasr `.tzf` model with the
+//! `tinyasr` feature, or a fallback after a GPU failure), or the host must
+//! not use the GPU at all.
 
 use super::protocol::{
     encode_message, read_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
 };
+#[cfg(feature = "tinyasr")]
+use super::tiny::is_tinyasr_model;
 use super::worker::LOG_LINE_PREFIX;
 use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV, WORKER_FLAG};
 use log::{debug, error, info, warn, Level};
@@ -123,6 +126,25 @@ impl LoadSpec {
 
     fn cpu_only(&self) -> bool {
         self.backend == Backend::Cpu
+    }
+
+    /// A tinyasr model runs on the CPU whatever the settings say: its spec
+    /// becomes a CPU one, so its worker registers no GPU backends, losing it
+    /// never marks the GPU unavailable, and a chosen device no longer pins
+    /// it (a crash then gets the usual one retry).
+    #[cfg(feature = "tinyasr")]
+    fn tinyasr_on_cpu(self) -> Self {
+        if is_tinyasr_model(&self.path) {
+            if self.pinned() {
+                info!(
+                    "Ignoring the chosen device for tinyasr model '{}': tinyasr runs on CPU only",
+                    self.path.display()
+                );
+            }
+            self.cpu()
+        } else {
+            self
+        }
     }
 
     fn cpu(&self) -> Self {
@@ -702,6 +724,8 @@ impl Owner {
 
     fn load(&mut self, spec: LoadSpec) -> Result<LoadedInfo, EngineError> {
         self.unload();
+        #[cfg(feature = "tinyasr")]
+        let spec = spec.tinyasr_on_cpu();
         self.spec = Some(spec);
         let result = self.start();
         if result.is_err() {
@@ -1514,6 +1538,31 @@ fn forward_worker_log(line: &str) {
 mod unit_tests {
     use super::*;
 
+    #[cfg(feature = "tinyasr")]
+    #[test]
+    fn tinyasr_specs_go_to_the_cpu_and_gguf_specs_are_unchanged() {
+        let spec = |path: &str| {
+            LoadSpec {
+                path: PathBuf::from(path),
+                backend: Backend::Auto,
+                device: DeviceSelector::Index(1),
+            }
+            .tinyasr_on_cpu()
+        };
+        // tinyasr never touches a GPU, and a chosen device doesn't pin it.
+        for path in ["/m/en-ru-uk.tzf", "/m/x.TZF"] {
+            let tiny = spec(path);
+            assert!(tiny.cpu_only(), "{path}");
+            assert!(!tiny.pinned(), "{path}");
+        }
+        // transcribe.cpp models keep their backend and device.
+        for path in ["/m/x.gguf", "/m/x.tzf.gz"] {
+            let other = spec(path);
+            assert!(!other.cpu_only(), "{path}");
+            assert!(other.pinned(), "{path}");
+        }
+    }
+
     #[test]
     fn deadlines_scale_with_the_audio_above_a_floor() {
         let gpu = Deadlines::for_device(true);
@@ -1827,6 +1876,62 @@ mod tests {
         engine
             .transcribe(test_pcm(), RunOptions::default())
             .unwrap();
+    }
+
+    /// A tinyasr `.tzf` model in a real worker: it loads CPU-only, a
+    /// backend error fails only that dictation without touching the GPU,
+    /// the next dictation runs in a fresh worker, and a GGUF model loaded
+    /// afterwards still gets the GPU.
+    ///
+    /// Needs: `HANDY_TRANSCRIBE_WORKER_EXE` built with `--features tinyasr`,
+    /// `TINYASR_MODEL` (a `.tzf` with `silero_vad.onnx` next to it),
+    /// `HANDY_TEST_MODEL` (a GGUF), `HANDY_TEST_WAV` with speech in one of
+    /// the tinyasr model's languages, and a GPU.
+    #[cfg(feature = "tinyasr")]
+    #[test]
+    #[ignore]
+    fn tinyasr_worker_recovers_and_leaves_the_gpu_alone() {
+        /// Clears the injected fault even when an assertion fails.
+        struct ClearFault;
+        impl Drop for ClearFault {
+            fn drop(&mut self) {
+                set_fault(None, false);
+            }
+        }
+
+        let pcm = test_pcm();
+        let tzf = LoadSpec {
+            path: env_path("TINYASR_MODEL"),
+            backend: Backend::Auto,
+            device: DeviceSelector::Index(0),
+        };
+        set_fault(Some("backend@run"), false);
+        let _clear_fault = ClearFault;
+        let engine = EngineSupervisor::new(true);
+        let info = engine.load(tzf).unwrap();
+        assert_eq!(info.arch, "tinyasr");
+        assert!(!info.on_gpu);
+        assert!(
+            engine
+                .transcribe(pcm.clone(), RunOptions::default())
+                .is_err(),
+            "the injected backend error fails this dictation"
+        );
+        assert!(!engine.shared.gpu_unavailable());
+        assert_eq!(worker_count(), 0, "the failed worker is dropped");
+        let transcript = engine
+            .transcribe(pcm.clone(), RunOptions::default())
+            .unwrap();
+        println!("tinyasr after a backend error: {}", transcript.text);
+        assert!(!transcript.text.is_empty());
+        assert_eq!(engine.loaded().unwrap().arch, "tinyasr");
+        assert_eq!(worker_count(), 1, "a fresh worker ran the dictation");
+        set_fault(None, false);
+
+        let info = engine.load(spec()).unwrap();
+        assert!(info.on_gpu, "needs a GPU and a GGUF HANDY_TEST_MODEL");
+        assert_eq!(worker_count(), 1);
+        engine.transcribe(pcm, RunOptions::default()).unwrap();
     }
 
     /// A crash that only happens on the GPU: the dictation succeeds on CPU,
