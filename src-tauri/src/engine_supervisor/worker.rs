@@ -8,20 +8,35 @@
 use super::protocol::{
     read_message, write_message, DeviceInfo, DeviceSelector, LoadedInfo, Request, Response,
 };
+#[cfg(feature = "tinyasr")]
+use super::tiny::{
+    is_tinyasr_model, tiny_loaded_info, tiny_transcript, transcript_language, TinyEngine,
+};
 use super::{CPU_ONLY_FLAG, LOG_LEVEL_ENV};
 use log::{debug, error, warn, LevelFilter, Log, Metadata, Record};
 use std::fs::File;
 use std::io::{self, BufReader, Write};
+#[cfg(feature = "tinyasr")]
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use transcribe_cpp::{
-    Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, Session, Stream,
+    Backend, BackendMask, DeviceType, ErrorKind, Feature, Model, ModelOptions, RunOptions, Session,
+    Stream,
 };
 
 /// Prefix on worker log lines so the parent can tell them apart from raw
 /// native output (e.g. a `GGML_ASSERT` message right before an abort).
 pub(super) const LOG_LINE_PREFIX: &str = "\u{1}";
+
+/// The loaded recognizer: a transcribe.cpp session, or (with the `tinyasr`
+/// feature) tinyasr for `.tzf`.
+enum Engine {
+    Cpp(Session),
+    #[cfg(feature = "tinyasr")]
+    Tiny(Box<TinyEngine>),
+}
 
 /// A request as handed from the stdin reader to the main loop.
 struct Incoming {
@@ -79,7 +94,7 @@ pub fn run() -> i32 {
     );
 
     let mut output = protocol_out;
-    let mut session: Option<(Session, LoadedInfo)> = None;
+    let mut session: Option<(Engine, LoadedInfo)> = None;
 
     while let Ok(Incoming { request, pcm }) = requests.recv() {
         let finished_run = matches!(request, Request::Run { .. });
@@ -103,7 +118,7 @@ pub fn run() -> i32 {
             } => {
                 // Free any previous model first to avoid holding two at once.
                 session = None;
-                match load(&path, backend, device) {
+                match load_engine(&path, backend, device) {
                     Ok(loaded) => {
                         let info = loaded.1.clone();
                         session = Some(loaded);
@@ -113,20 +128,13 @@ pub fn run() -> i32 {
                 }
             }
             Request::Run { options } => match session.as_mut() {
-                Some((session, info)) => {
-                    if inject_fault("run", info.on_gpu) {
-                        injected_backend_error()
-                    } else {
-                        match session.run(&pcm, &options) {
-                            Ok(transcript) => Response::Transcript(transcript),
-                            Err(e) => run_error(e),
-                        }
-                    }
-                }
+                Some((engine, info)) => run_engine(engine, info, &pcm, &options),
                 None => not_loaded(),
             },
             Request::StreamBegin { run, stream } => match session.as_mut() {
-                Some((session, info)) => match session.stream(&run, &stream) {
+                #[cfg(feature = "tinyasr")]
+                Some((Engine::Tiny(_), _)) => stream_begin_tiny(),
+                Some((Engine::Cpp(session), info)) => match session.stream(&run, &stream) {
                     Ok(stream) => {
                         if write_message(&mut output, &Response::Ok, None).is_err() {
                             return 1;
@@ -275,6 +283,92 @@ fn run_error(e: transcribe_cpp::Error) -> Response {
 
 fn injected_backend_error() -> Response {
     Response::BackendError("injected backend error".to_string())
+}
+
+/// Load a model with the engine its file calls for.
+fn load_engine(
+    path: &Path,
+    backend: Backend,
+    device: DeviceSelector,
+) -> Result<(Engine, LoadedInfo), String> {
+    #[cfg(feature = "tinyasr")]
+    if is_tinyasr_model(path) {
+        return load_tiny(path);
+    }
+    load(path, backend, device).map(|(s, info)| (Engine::Cpp(s), info))
+}
+
+/// One batch run on the loaded engine.
+fn run_engine(
+    engine: &mut Engine,
+    info: &LoadedInfo,
+    pcm: &[f32],
+    options: &RunOptions,
+) -> Response {
+    match engine {
+        #[cfg(feature = "tinyasr")]
+        Engine::Tiny(engine) => {
+            if inject_fault("run", false) {
+                return injected_backend_error();
+            }
+            let setting = options.language.as_deref();
+            tiny_run(|| {
+                let out = engine.transcribe(pcm, setting);
+                Response::Transcript(tiny_transcript(
+                    out.text,
+                    transcript_language(out.language, &engine.langs(), setting),
+                ))
+            })
+        }
+        Engine::Cpp(session) => {
+            if inject_fault("run", info.on_gpu) {
+                injected_backend_error()
+            } else {
+                match session.run(pcm, options) {
+                    Ok(transcript) => Response::Transcript(transcript),
+                    Err(e) => run_error(e),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "tinyasr")]
+fn stream_begin_tiny() -> Response {
+    Response::Error("tinyasr: streaming is not supported yet".to_string())
+}
+
+/// Load a tinyasr `.tzf` model (CPU only; backend and device don't apply).
+#[cfg(feature = "tinyasr")]
+fn load_tiny(path: &Path) -> Result<(Engine, LoadedInfo), String> {
+    inject_fault("load", false);
+    let engine = tiny_guard("load", || TinyEngine::load(path))?;
+    let info = tiny_loaded_info(path, engine.langs());
+    Ok((Engine::Tiny(Box::new(engine)), info))
+}
+
+/// One tinyasr run. A panic mid-run may leave the engine in a broken state,
+/// so it is answered as a backend error: the parent drops this worker and
+/// the next dictation loads the model into a fresh one. The worker is
+/// CPU-only (`on_gpu` false), so this never marks the GPU unavailable.
+#[cfg(feature = "tinyasr")]
+fn tiny_run(f: impl FnOnce() -> Response) -> Response {
+    tiny_guard("run", || Ok(f())).unwrap_or_else(Response::BackendError)
+}
+
+/// Run tinyasr code, turning a panic into an error message instead of
+/// killing the worker. A load panic stays a plain error (nothing was
+/// loaded, so the worker is clean); a run panic goes through [`tiny_run`].
+#[cfg(feature = "tinyasr")]
+fn tiny_guard<T>(stage: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        Err(format!("tinyasr panicked during {stage}: {message}"))
+    })
 }
 
 fn load(
@@ -514,5 +608,72 @@ fn take_stdout_for_protocol() -> io::Result<File> {
             return Err(io::Error::last_os_error());
         }
         Ok(File::from_raw_handle(handle as _))
+    }
+}
+
+#[cfg(all(test, feature = "tinyasr"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_engine_routes_a_tzf_path_to_tinyasr() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("en-ru-uk.tzf");
+        let err = load_engine(&missing, Backend::Auto, DeviceSelector::Auto)
+            .err()
+            .expect("a missing model must fail");
+        assert!(err.contains("tinyasr"), "{err}");
+        assert!(err.contains("en-ru-uk.tzf"), "{err}");
+    }
+
+    #[test]
+    fn tiny_guard_turns_a_panic_into_an_error() {
+        let err = tiny_guard("load", || -> Result<(), String> { panic!("boom") })
+            .expect_err("a panic must become an error");
+        assert_eq!(err, "tinyasr panicked during load: boom");
+        let err = tiny_guard("run", || -> Result<(), String> {
+            panic!("{}", String::from("owned"))
+        })
+        .expect_err("a panic must become an error");
+        assert_eq!(err, "tinyasr panicked during run: owned");
+        assert_eq!(tiny_guard("run", || Ok::<_, String>(7)), Ok(7));
+        assert_eq!(
+            tiny_guard("run", || Err::<(), _>("plain".to_string())),
+            Err("plain".to_string())
+        );
+    }
+
+    #[test]
+    fn tiny_run_panic_is_a_backend_error() {
+        match tiny_run(|| panic!("bad state")) {
+            Response::BackendError(e) => assert_eq!(e, "tinyasr panicked during run: bad state"),
+            other => panic!("expected a backend error, got {other:?}"),
+        }
+        match tiny_run(|| Response::Error("plain".to_string())) {
+            Response::Error(e) => assert_eq!(e, "plain"),
+            other => panic!("expected the closure's response, got {other:?}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "needs TINYASR_MODEL"]
+    fn worker_engine_loads_and_runs_a_tzf_model() {
+        let path = std::path::PathBuf::from(
+            std::env::var("TINYASR_MODEL").expect("set TINYASR_MODEL to a .tzf"),
+        );
+        let (mut engine, info) =
+            load_engine(&path, Backend::Auto, DeviceSelector::Auto).expect("load");
+        assert!(matches!(engine, Engine::Tiny(_)));
+        assert_eq!(info.arch, "tinyasr");
+
+        let silence = vec![0.0f32; 16_000];
+        match run_engine(&mut engine, &info, &silence, &RunOptions::default()) {
+            Response::Transcript(t) => assert_eq!(t.text, ""),
+            other => panic!("expected a transcript, got {other:?}"),
+        }
+        match stream_begin_tiny() {
+            Response::Error(e) => assert!(e.contains("streaming"), "{e}"),
+            other => panic!("expected an error, got {other:?}"),
+        }
     }
 }

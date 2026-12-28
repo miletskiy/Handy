@@ -3,6 +3,8 @@ use crate::managers::transcription::{ModelStateEvent, TranscriptionManager};
 use crate::notices::{self, NoticeSource};
 use crate::settings::{get_settings, write_settings, ModelUnloadTimeout};
 use log::error;
+#[cfg(feature = "tinyasr")]
+use log::info;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -29,12 +31,37 @@ pub async fn get_model_info(
 #[specta::specta]
 pub async fn rescan_local_models(
     model_manager: State<'_, Arc<ModelManager>>,
+    transcription_manager: State<'_, Arc<TranscriptionManager>>,
 ) -> Result<(), String> {
+    #[cfg(not(feature = "tinyasr"))]
+    let _ = &transcription_manager;
     let mm = model_manager.inner().clone();
     tokio::task::spawn_blocking(move || mm.rescan_local_models())
         .await
         .map_err(|e| format!("rescan task panicked: {e}"))?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+
+    // A rescan drops a tinyasr model whose .tzf or VAD is gone or no longer
+    // usable; a copy still loaded must not keep transcribing under another
+    // model's name. A file job keeps it until it ends.
+    #[cfg(feature = "tinyasr")]
+    if let Some(loaded) = transcription_manager
+        .get_current_model()
+        .filter(|id| ModelManager::is_tinyasr_model_id(id))
+    {
+        if !model_manager
+            .get_model_info(&loaded)
+            .is_some_and(|m| m.is_downloaded)
+        {
+            info!("Loaded model '{}' is gone after a rescan", loaded);
+            if transcription_manager.job_active() {
+                transcription_manager.reload_model_on_next_use();
+            } else {
+                transcription_manager.request_unload();
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

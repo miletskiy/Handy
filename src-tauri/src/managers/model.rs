@@ -1,6 +1,8 @@
 use super::model_capabilities::{
     CapabilityProbe, CapabilityProber, Compatibility, GgufHeaderProber,
 };
+#[cfg(feature = "tinyasr")]
+use crate::engine_supervisor::tiny;
 use crate::settings::{get_settings, write_settings};
 use anyhow::Result;
 use hf_hub::api::tokio::{ApiBuilder, CancellationToken, Progress};
@@ -1317,14 +1319,25 @@ impl ModelManager {
         let downloading_ids: HashSet<String> =
             self.cancel_flags.lock().unwrap().keys().cloned().collect();
         let mut models = self.available_models.lock().unwrap();
+        Self::refresh_download_status(&self.models_dir, &mut models, &downloading_ids);
+        Ok(())
+    }
+
+    /// Recompute the disk-derived flags of every entry, and drop the entries
+    /// that exist only because of a file that is now gone.
+    fn refresh_download_status(
+        models_dir: &Path,
+        models: &mut HashMap<String, ModelInfo>,
+        downloading_ids: &HashSet<String>,
+    ) {
         let mut vanished_models: Vec<String> = Vec::new();
 
         for model in models.values_mut() {
             if let ModelSource::HuggingFace { repo_id, revision } = &model.source {
                 // A models-dir copy counts too: mirror-fallback downloads land
                 // there, and it makes manual drop-ins of catalog files work.
-                let local_path = self.models_dir.join(&model.filename);
-                let partial_path = self.models_dir.join(format!("{}.partial", &model.filename));
+                let local_path = models_dir.join(&model.filename);
+                let partial_path = models_dir.join(format!("{}.partial", &model.filename));
                 model.is_downloaded = hf_cached_path(repo_id, revision, &model.filename).is_some()
                     || local_path.exists();
                 model.is_downloading = false;
@@ -1341,10 +1354,18 @@ impl ModelManager {
                 }
                 continue;
             }
-            let model_path = self.models_dir.join(&model.filename);
-            let partial_path = self.models_dir.join(format!("{}.partial", &model.filename));
+            let model_path = models_dir.join(&model.filename);
+            let partial_path = models_dir.join(format!("{}.partial", &model.filename));
 
             model.is_downloaded = model_path.exists();
+            // A tinyasr model is checked by the same rules as discovery, so
+            // removing its VAD or replacing it with a bad file takes it away.
+            #[cfg(feature = "tinyasr")]
+            if tiny::is_tinyasr_model(&model_path) {
+                model.is_downloaded = model.is_downloaded
+                    && Self::check_tinyasr_file(&model_path).is_ok()
+                    && Self::tinyasr_vad_problem(&model_path).is_none();
+            }
             model.is_downloading = false;
 
             // Get partial file size if it exists
@@ -1368,8 +1389,6 @@ impl ModelManager {
         for id in vanished_models {
             models.remove(&id);
         }
-
-        Ok(())
     }
 
     /// Whether `filename` is a catalog-listed quant of `repo_id` other than
@@ -1550,6 +1569,20 @@ impl ModelManager {
                 continue;
             }
 
+            // tinyasr `.tzf` models: no GGUF header to probe, so, like a legacy
+            // `.bin`, their languages are known once loaded. They need Silero
+            // VAD in the same folder.
+            #[cfg(feature = "tinyasr")]
+            if tiny::is_tinyasr_model(&path) {
+                if let Some(info) = Self::tinyasr_model_info(&path, &filename) {
+                    if !available_models.contains_key(&info.id) {
+                        info!("Discovered tinyasr model: {} ({})", info.id, filename);
+                        available_models.insert(info.id.clone(), info);
+                    }
+                }
+                continue;
+            }
+
             // Only process Whisper-family model files: legacy GGML `.bin` or
             // GGUF `.gguf` (both load through transcribe-cpp). Anything else —
             // including `.partial` downloads like "model.bin.partial" — is
@@ -1666,6 +1699,123 @@ impl ModelManager {
         }
 
         Ok(())
+    }
+
+    /// Registry id of a tinyasr model: `tinyasr/<file name>`. A `/` can't
+    /// occur in a file name, so no custom `.bin`/`.gguf` (id = file stem)
+    /// can take it, and Hugging Face ids (`owner/repo/file.gguf`) have
+    /// three parts.
+    #[cfg(feature = "tinyasr")]
+    fn tinyasr_model_id(filename: &str) -> String {
+        format!("tinyasr/{filename}")
+    }
+
+    /// Whether `id` has the shape of a tinyasr registry id: `tinyasr/` and
+    /// a file name (no further `/`, so not a Hugging Face cache id).
+    #[cfg(feature = "tinyasr")]
+    pub fn is_tinyasr_model_id(id: &str) -> bool {
+        id.strip_prefix("tinyasr/")
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+    }
+
+    /// The menu entry for a tinyasr `.tzf` file, or None (with a warning)
+    /// when it doesn't look like a whole tinyasr model (e.g. a copy still in
+    /// progress), its name isn't UTF-8, or its Silero VAD file is missing.
+    #[cfg(feature = "tinyasr")]
+    fn tinyasr_model_info(path: &Path, filename: &str) -> Option<ModelInfo> {
+        if let Err(reason) = Self::check_tinyasr_file(path) {
+            warn!("Skipping tinyasr model {}: {}", filename, reason);
+            return None;
+        }
+        if let Some(reason) = Self::tinyasr_vad_problem(path) {
+            warn!("Skipping tinyasr model {}: {}", filename, reason);
+            return None;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            warn!("Skipping tinyasr model {}: its name is not UTF-8", filename);
+            return None;
+        };
+        let size_mb = path
+            .metadata()
+            .map(|m| m.len() / (1024 * 1024))
+            .unwrap_or(0);
+        Some(ModelInfo {
+            id: Self::tinyasr_model_id(filename),
+            name: format!("tinyasr ({stem})"),
+            description: "tinyasr by dkaraush, CPU".to_string(),
+            filename: filename.to_string(),
+            source: ModelSource::Local,
+            size_mb,
+            is_downloaded: true,
+            is_downloading: false,
+            partial_size: 0,
+            accuracy_score: 0.0,
+            speed_score: 0.0,
+            supports_translation: false,
+            is_recommended: false,
+            supported_languages: Vec::new(),
+            supports_language_selection: false,
+            is_custom: true,
+            supports_streaming: false,
+            supports_language_detection: true,
+        })
+    }
+
+    /// Cheap checks that a `.tzf` file is a whole tinyasr model this build
+    /// can load: a supported format version in the first four bytes
+    /// (`TZF1`..`TZF7`, as tinyasr's `Tensors::parse` accepts) and a
+    /// plausible size. The size check is only a heuristic against a copy in
+    /// progress (real models are tens of megabytes); the worker still
+    /// validates the whole file when it loads it.
+    #[cfg(feature = "tinyasr")]
+    fn check_tinyasr_file(path: &Path) -> Result<(), String> {
+        const VERSIONS: &[&[u8; 4]] = &[
+            b"TZF1", b"TZF2", b"TZF3", b"TZF4", b"TZF5", b"TZF6", b"TZF7",
+        ];
+        const MIN_SIZE: u64 = 1024 * 1024;
+        let size = path
+            .metadata()
+            .map_err(|e| format!("can't read its size: {e}"))?
+            .len();
+        if size < MIN_SIZE {
+            return Err(format!(
+                "only {size} bytes; incomplete copy? (expected at least {MIN_SIZE})"
+            ));
+        }
+        let mut head = [0u8; 4];
+        fs::File::open(path)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+            .map_err(|e| format!("can't read its header: {e}"))?;
+        if !head.starts_with(b"TZF") {
+            return Err("not a tinyasr model (no TZF header)".to_string());
+        }
+        if !VERSIONS.contains(&&head) {
+            return Err(format!(
+                "unsupported tinyasr format {} (this build reads TZF1 to TZF7)",
+                String::from_utf8_lossy(&head)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Why the Silero VAD file next to a tinyasr model can't be used, or
+    /// None when it looks fine. The size check is a heuristic (the real
+    /// file is about 2 MB): it catches an empty file or a copy cut short
+    /// early; the worker validates the file when it loads it.
+    #[cfg(feature = "tinyasr")]
+    fn tinyasr_vad_problem(model: &Path) -> Option<String> {
+        const MIN_VAD_SIZE: u64 = 64 * 1024;
+        let vad = tiny::vad_path_for(model);
+        let name = tiny::VAD_FILE_NAME;
+        match vad.metadata() {
+            Ok(m) if !m.is_file() => Some(format!("{name} next to it is not a file")),
+            Ok(m) if m.len() < MIN_VAD_SIZE => Some(format!(
+                "{name} next to it is only {} bytes; incomplete copy?",
+                m.len()
+            )),
+            Ok(_) => None,
+            Err(_) => Some(format!("{name} not found next to it")),
+        }
     }
 
     /// Discover transcribe-cpp-compatible GGUF models already present in the
@@ -3121,6 +3271,221 @@ mod tests {
         assert!(!models.contains_key("readme"));
         assert!(!models.contains_key("download.bin"));
         assert!(!models.contains_key("some-directory"));
+    }
+
+    #[cfg(feature = "tinyasr")]
+    mod tinyasr_discovery {
+        use super::*;
+
+        /// A file that passes the cheap `.tzf` checks (version and size).
+        fn write_fake_tzf(path: &Path) {
+            let mut bytes = b"TZF3".to_vec();
+            bytes.resize(1024 * 1024, 0);
+            fs::write(path, bytes).unwrap();
+        }
+
+        /// A Silero VAD stand-in big enough for the size heuristic.
+        fn write_fake_vad(dir: &Path) {
+            fs::write(dir.join("silero_vad.onnx"), vec![1u8; 64 * 1024]).unwrap();
+        }
+
+        fn discover(dir: &Path) -> HashMap<String, ModelInfo> {
+            let mut models = HashMap::new();
+            ModelManager::discover_custom_transcribe_models(dir, &mut models).unwrap();
+            models
+        }
+
+        fn sorted_ids(models: &HashMap<String, ModelInfo>) -> Vec<String> {
+            let mut ids: Vec<_> = models.keys().cloned().collect();
+            ids.sort();
+            ids
+        }
+
+        #[test]
+        #[ignore = "needs TINYASR_MODEL"]
+        fn real_tinyasr_model_passes_the_file_check() {
+            let path = PathBuf::from(std::env::var("TINYASR_MODEL").expect("set TINYASR_MODEL"));
+            assert_eq!(ModelManager::check_tinyasr_file(&path), Ok(()));
+            assert_eq!(ModelManager::tinyasr_vad_problem(&path), None);
+        }
+
+        #[test]
+        fn skips_empty_truncated_foreign_or_unsupported_tzf_files() {
+            let temp_dir = TempDir::new().unwrap();
+            write_fake_vad(temp_dir.path());
+            // A copy still in progress: empty, or only the start of the file.
+            fs::write(temp_dir.path().join("empty.tzf"), b"").unwrap();
+            fs::write(temp_dir.path().join("partial.tzf"), b"TZF3B\0\0\0").unwrap();
+            // Big enough, but not a tinyasr model.
+            fs::write(temp_dir.path().join("foreign.tzf"), vec![0u8; 1024 * 1024]).unwrap();
+            // A tinyasr format newer than this build reads.
+            let mut future = b"TZF9".to_vec();
+            future.resize(1024 * 1024, 0);
+            fs::write(temp_dir.path().join("future.tzf"), future).unwrap();
+            write_fake_tzf(&temp_dir.path().join("en-ru-uk.tzf"));
+
+            let models = discover(temp_dir.path());
+            assert_eq!(
+                sorted_ids(&models),
+                vec!["tinyasr/en-ru-uk.tzf".to_string()]
+            );
+            assert!(
+                ModelManager::check_tinyasr_file(&temp_dir.path().join("future.tzf"))
+                    .unwrap_err()
+                    .contains("unsupported tinyasr format TZF9")
+            );
+        }
+
+        #[test]
+        fn discovers_tinyasr_model_with_its_vad() {
+            let temp_dir = TempDir::new().unwrap();
+            write_fake_tzf(&temp_dir.path().join("en-ru-uk.tzf"));
+            write_fake_vad(temp_dir.path());
+
+            let models = discover(temp_dir.path());
+            let tiny = models
+                .get("tinyasr/en-ru-uk.tzf")
+                .expect("tinyasr model listed");
+            assert_eq!(tiny.name, "tinyasr (en-ru-uk)");
+            assert_eq!(tiny.description, "tinyasr by dkaraush, CPU");
+            assert_eq!(tiny.filename, "en-ru-uk.tzf");
+            assert!(matches!(tiny.source, ModelSource::Local));
+            assert!(tiny.is_downloaded);
+            // Languages come from the model once it loads.
+            assert!(tiny.supported_languages.is_empty());
+            assert!(!tiny.supports_language_selection);
+            assert!(!tiny.supports_translation);
+            assert!(!tiny.supports_streaming);
+            // The VAD file is not a model of its own.
+            assert_eq!(models.len(), 1);
+        }
+
+        #[test]
+        fn tinyasr_model_ids_are_told_apart_from_other_ids() {
+            assert!(ModelManager::is_tinyasr_model_id("tinyasr/en-ru-uk.tzf"));
+            assert!(ModelManager::is_tinyasr_model_id(
+                &ModelManager::tinyasr_model_id("x.tzf")
+            ));
+            // A Hugging Face cache id under an owner named `tinyasr`.
+            assert!(!ModelManager::is_tinyasr_model_id("tinyasr/repo/x.gguf"));
+            assert!(!ModelManager::is_tinyasr_model_id("tinyasr/"));
+            assert!(!ModelManager::is_tinyasr_model_id("tinyasr-en-ru-uk"));
+            assert!(!ModelManager::is_tinyasr_model_id("en-ru-uk.tzf"));
+        }
+
+        #[test]
+        fn tinyasr_and_gguf_models_with_the_same_stem_keep_their_ids() {
+            let temp_dir = TempDir::new().unwrap();
+            write_fake_tzf(&temp_dir.path().join("en-ru-uk.tzf"));
+            write_fake_vad(temp_dir.path());
+            // Files whose plain-stem ids look like a tinyasr id.
+            File::create(temp_dir.path().join("tinyasr-en-ru-uk.gguf")).unwrap();
+            File::create(temp_dir.path().join("en-ru-uk.tzf.gguf")).unwrap();
+
+            let models = discover(temp_dir.path());
+            assert_eq!(
+                sorted_ids(&models),
+                vec![
+                    "en-ru-uk.tzf".to_string(),
+                    "tinyasr-en-ru-uk".to_string(),
+                    "tinyasr/en-ru-uk.tzf".to_string(),
+                ]
+            );
+            assert_eq!(models["tinyasr-en-ru-uk"].filename, "tinyasr-en-ru-uk.gguf");
+            assert_eq!(models["en-ru-uk.tzf"].filename, "en-ru-uk.tzf.gguf");
+            assert_eq!(models["tinyasr/en-ru-uk.tzf"].filename, "en-ru-uk.tzf");
+        }
+
+        #[test]
+        fn skips_tinyasr_model_without_vad() {
+            let temp_dir = TempDir::new().unwrap();
+            write_fake_tzf(&temp_dir.path().join("en-ru-uk.tzf"));
+            fs::write(temp_dir.path().join("en-ru-uk.tzf.gz"), b"gz").unwrap();
+
+            let models = discover(temp_dir.path());
+            assert!(models.is_empty(), "{:?}", models.keys().collect::<Vec<_>>());
+        }
+
+        #[test]
+        fn skips_tinyasr_model_with_an_empty_or_tiny_vad() {
+            let temp_dir = TempDir::new().unwrap();
+            write_fake_tzf(&temp_dir.path().join("en-ru-uk.tzf"));
+            for vad in [&b""[..], &b"onnx"[..]] {
+                fs::write(temp_dir.path().join("silero_vad.onnx"), vad).unwrap();
+                let models = discover(temp_dir.path());
+                assert!(models.is_empty(), "{:?}", models.keys().collect::<Vec<_>>());
+            }
+        }
+
+        #[test]
+        fn ignores_compressed_tinyasr_model() {
+            let temp_dir = TempDir::new().unwrap();
+            fs::write(temp_dir.path().join("en-ru-uk.tzf.gz"), b"gz").unwrap();
+            write_fake_vad(temp_dir.path());
+
+            let models = discover(temp_dir.path());
+            assert!(models.is_empty(), "{:?}", models.keys().collect::<Vec<_>>());
+        }
+
+        /// The rescan sequence: additive discovery, then the status refresh.
+        fn rescan(dir: &Path, models: &mut HashMap<String, ModelInfo>) {
+            ModelManager::discover_custom_transcribe_models(dir, models).unwrap();
+            ModelManager::refresh_download_status(dir, models, &HashSet::new());
+        }
+
+        #[test]
+        fn rescan_follows_the_vad_file() {
+            let temp_dir = TempDir::new().unwrap();
+            let dir = temp_dir.path();
+            let id = "tinyasr/en-ru-uk.tzf";
+            write_fake_tzf(&dir.join("en-ru-uk.tzf"));
+            write_fake_vad(dir);
+
+            let mut models = HashMap::new();
+            rescan(dir, &mut models);
+            assert!(models[id].is_downloaded);
+
+            // VAD gone: the model can't load, so its custom entry is removed
+            // (a custom entry with no file would offer a Download that fails).
+            fs::remove_file(dir.join("silero_vad.onnx")).unwrap();
+            rescan(dir, &mut models);
+            assert!(
+                !models.contains_key(id),
+                "{:?}",
+                models.keys().collect::<Vec<_>>()
+            );
+
+            // VAD back: available again.
+            write_fake_vad(dir);
+            rescan(dir, &mut models);
+            assert!(models[id].is_downloaded);
+        }
+
+        #[test]
+        fn rescan_drops_a_model_replaced_by_a_bad_file() {
+            let temp_dir = TempDir::new().unwrap();
+            let dir = temp_dir.path();
+            let id = "tinyasr/en-ru-uk.tzf";
+            let path = dir.join("en-ru-uk.tzf");
+            write_fake_vad(dir);
+            // Truncated, or a format this build can't read.
+            let mut future = b"TZF9".to_vec();
+            future.resize(1024 * 1024, 0);
+            for bad in [b"TZF3".to_vec(), future] {
+                write_fake_tzf(&path);
+                let mut models = HashMap::new();
+                rescan(dir, &mut models);
+                assert!(models[id].is_downloaded);
+
+                fs::write(&path, bad).unwrap();
+                rescan(dir, &mut models);
+                assert!(
+                    !models.contains_key(id),
+                    "{:?}",
+                    models.keys().collect::<Vec<_>>()
+                );
+            }
+        }
     }
 
     #[test]

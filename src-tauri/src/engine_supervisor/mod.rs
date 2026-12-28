@@ -25,6 +25,8 @@
 
 mod protocol;
 mod supervisor;
+#[cfg(feature = "tinyasr")]
+pub(crate) mod tiny;
 mod worker;
 
 pub use protocol::{DeviceInfo, DeviceSelector, LoadedInfo};
